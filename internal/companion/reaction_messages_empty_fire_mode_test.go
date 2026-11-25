@@ -101,6 +101,7 @@ func TestReactionMessagesEmptyFireModeDoesNotReplaceSubmittedSuper(t *testing.T)
 			if err := f.auto.worker.Start(ctx, 1, "automatic", 10); err != nil {
 				t.Fatal(err)
 			}
+			f.auto.step(t) // Finish discovery before sending to the ranked favorite.
 			f.auto.step(t)
 			job, err := f.auto.worker.settings(ctx, 1)
 			if err != nil || job.Mode != "off" || job.Reason != tc.reason || len(f.posts) != 1 {

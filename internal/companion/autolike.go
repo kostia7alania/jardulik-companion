@@ -371,7 +371,7 @@ func (a *Autoliker) resetFeed(ctx context.Context, j *AutoSettings, f FeedFilter
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "DELETE FROM autolike_candidates WHERE owner_id=? AND source='feed' AND state='pending'", j.Owner); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM autolike_candidates WHERE owner_id=? AND (source='feed' OR filter_hash<>'') AND state='pending'", j.Owner); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM autolike_pages WHERE owner_id=?", j.Owner); err != nil {
@@ -389,6 +389,7 @@ type autoCandidate struct {
 	id      int64
 	source  string
 	fetched int64
+	age     int64
 }
 
 func (a *Autoliker) choose(ctx context.Context, j *AutoSettings) (autoCandidate, error) {
@@ -521,7 +522,36 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 	} else if count >= j.DailyCap {
 		return true, a.wait(ctx, j, "own_cap", next)
 	}
-	c, err := a.choose(ctx, j)
+	policy, err := s.Store.ReactionMessagePolicy(ctx, j.Owner)
+	if err != nil {
+		return stop("invalid_settings")
+	}
+	var c autoCandidate
+	if policy.OrdinaryWhenNoFire {
+		if j.Page > 0 {
+			return a.loadPage(ctx, j, session, true)
+		}
+		err = s.Store.DB.QueryRowContext(ctx, `SELECT c.profile_id,c.source,c.fetched_at,CAST(json_extract(v.raw_json,'$.age') AS INTEGER) AS age
+ FROM autolike_candidates c JOIN queue q ON q.owner_id=c.owner_id AND q.profile_id=c.profile_id
+ JOIN versions v ON v.id=q.version_id AND v.owner_id=q.owner_id AND v.profile_id=q.profile_id
+ WHERE c.owner_id=? AND c.run_id=? AND c.state='pending' AND c.filter_hash=? AND c.generation=?
+ AND CAST(json_extract(v.raw_json,'$.age') AS INTEGER) BETWEEN ? AND ?
+ ORDER BY age,c.profile_id LIMIT 1`, j.Owner, j.RunID, j.FilterHash, j.Generation, max(18, j.Filters.AgeMin), j.Filters.AgeMax).Scan(&c.id, &c.source, &c.fetched, &c.age)
+		if errors.Is(err, sql.ErrNoRows) {
+			if j.Mode == "series" {
+				return stop("feed_empty")
+			}
+			if err = a.resetFeed(ctx, j, j.Filters); err != nil {
+				return true, err
+			}
+			return true, a.wait(ctx, j, "feed_empty", a.now().Add(24*time.Hour))
+		}
+	} else {
+		if j.Page == 0 {
+			return true, a.resetFeed(ctx, j, j.Filters)
+		}
+		c, err = a.choose(ctx, j)
+	}
 	if err != nil {
 		var blocked *ActionBlockedError
 		if errors.As(err, &blocked) && blocked.State == "quota_waiting" && blocked.RetryAt.After(a.now()) {
@@ -530,7 +560,7 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 		return stop("reaction_failed")
 	}
 	if c.id == 0 {
-		return a.loadPage(ctx, j, session)
+		return a.loadPage(ctx, j, session, false)
 	}
 	if c.source == "feed" && a.now().Sub(time.UnixMilli(c.fetched)) > 15*time.Minute {
 		if err = a.resetFeed(ctx, j, j.Filters); err != nil {
@@ -557,7 +587,8 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 	}
 	// The selected age range and adult age apply to every automatic reaction, including favorites.
 	age, validAge := autoInteger(full["age"])
-	if !validAge || age < 18 || age < j.Filters.AgeMin || age > j.Filters.AgeMax || c.source != "favorite" && !profileMatchesAutoFilters(full, j.Filters) {
+	if !validAge || age < 18 || age < j.Filters.AgeMin || age > j.Filters.AgeMax || (c.source != "favorite" || policy.OrdinaryWhenNoFire) && !profileMatchesAutoFilters(full, j.Filters) ||
+		policy.OrdinaryWhenNoFire && (age != c.age || birthdayGreetingMinorDOB(full, a.now().UTC())) {
 		return true, a.candidateState(ctx, j, c.id, "skipped")
 	}
 	if err = a.guard(ctx, j); err != nil {
@@ -595,7 +626,7 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 	dispatchCtx := context.WithValue(ctx, automaticDispatchContextKey{}, automaticDispatchBinding{Owner: j.Owner, RunID: j.RunID, Generation: j.Generation, Upstream: j.UserID, FilterHash: j.FilterHash})
 	result, err := s.Client.AutomaticLikeGuarded(dispatchCtx, j.Owner, c.id, func(ctx context.Context) error { return a.guard(ctx, j) })
 	if err != nil {
-		if errors.Is(err, errPositiveAlreadyAttempted) {
+		if errors.Is(err, errPositiveAlreadyAttempted) || policy.OrdinaryWhenNoFire && errors.Is(err, ErrReactionMessageReviewHold) {
 			return true, a.candidateState(ctx, j, c.id, "skipped")
 		}
 		var cap *OwnLikeLimitError
@@ -629,7 +660,7 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 		if _, e = tx.ExecContext(ctx, "UPDATE autolike_candidates SET state='done' WHERE owner_id=? AND run_id=? AND profile_id=?", j.Owner, j.RunID, c.id); e != nil {
 			return true, e
 		}
-		_, e = tx.ExecContext(ctx, "UPDATE autolike_settings SET sent=sent+1,page=1,state=CASE WHEN mode='off' THEN state ELSE 'active' END,reason=CASE WHEN mode='off' THEN reason ELSE '' END,next_attempt=? WHERE owner_id=? AND run_id=?", a.now().Add(time.Duration(j.Interval)*time.Second).UnixMilli(), j.Owner, j.RunID)
+		_, e = tx.ExecContext(ctx, "UPDATE autolike_settings SET sent=sent+1,page=CASE WHEN page=0 THEN 0 ELSE 1 END,state=CASE WHEN mode='off' THEN state ELSE 'active' END,reason=CASE WHEN mode='off' THEN reason ELSE '' END,next_attempt=? WHERE owner_id=? AND run_id=?", a.now().Add(time.Duration(j.Interval)*time.Second).UnixMilli(), j.Owner, j.RunID)
 		if e != nil {
 			return true, e
 		}
@@ -666,7 +697,7 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 	_ = a.candidateState(ctx, j, c.id, "blocked")
 	return stop("reaction_failed")
 }
-func (a *Autoliker) loadPage(ctx context.Context, j *AutoSettings, session Session) (bool, error) {
+func (a *Autoliker) loadPage(ctx context.Context, j *AutoSettings, session Session, rankByAge bool) (bool, error) {
 	s := a.Service
 	stop := func(reason string) (bool, error) {
 		return true, s.DisableAutolike(context.WithoutCancel(ctx), j.Owner, reason)
@@ -695,6 +726,22 @@ func (a *Autoliker) loadPage(ctx context.Context, j *AutoSettings, session Sessi
 		return stop("archive_failed")
 	}
 	if len(profiles) == 0 {
+		if rankByAge {
+			// Page zero means the full filtered feed is ready for age ordering.
+			tx, err := s.Store.DB.BeginTx(ctx, nil)
+			if err != nil {
+				return true, err
+			}
+			defer tx.Rollback()
+			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO autolike_candidates(owner_id,run_id,profile_id,source,filter_hash,generation,page,fetched_at)
+ SELECT owner_id,?,profile_id,'favorite',?,?,0,? FROM favorites WHERE owner_id=?`, j.RunID, j.FilterHash, j.Generation, a.now().UnixMilli(), j.Owner); err != nil {
+				return true, err
+			}
+			if _, err = tx.ExecContext(ctx, "UPDATE autolike_settings SET page=0 WHERE owner_id=? AND run_id=? AND mode<>'off'", j.Owner, j.RunID); err != nil {
+				return true, err
+			}
+			return true, tx.Commit()
+		}
 		if j.Mode == "series" {
 			return stop("feed_empty")
 		}
@@ -731,7 +778,11 @@ func (a *Autoliker) loadPage(ctx context.Context, j *AutoSettings, session Sessi
 	if _, err = tx.ExecContext(ctx, "INSERT INTO autolike_pages(owner_id,run_id,filter_hash,fingerprint) VALUES(?,?,?,?)", j.Owner, j.RunID, j.FilterHash, fingerprint); err != nil {
 		return true, err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE autolike_settings SET page=page+1,state='active',reason='',next_attempt=? WHERE owner_id=? AND run_id=? AND mode<>'off'", a.now().Add(time.Duration(j.Interval)*time.Second).UnixMilli(), j.Owner, j.RunID); err != nil {
+	delay := j.Interval
+	if rankByAge {
+		delay = min(delay, 10)
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE autolike_settings SET page=page+1,state='active',reason='',next_attempt=? WHERE owner_id=? AND run_id=? AND mode<>'off'", a.now().Add(time.Duration(delay)*time.Second).UnixMilli(), j.Owner, j.RunID); err != nil {
 		return true, err
 	}
 	return true, tx.Commit()

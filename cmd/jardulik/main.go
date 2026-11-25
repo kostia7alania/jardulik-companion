@@ -181,6 +181,19 @@ func run() error {
 			return errors.New("usage: jardulik reaction-message-set < policy.json")
 		}
 		return setReactionMessagePolicy(ctx, s, owner, os.Stdin, os.Stdout)
+	case "autolike-start":
+		if len(os.Args) != 4 {
+			return errors.New("usage: jardulik autolike-start <series|automatic> <count>")
+		}
+		count, err := strconv.Atoi(os.Args[3])
+		if err != nil {
+			return errors.New("invalid autolike count")
+		}
+		if err := s.Autoliker.Start(ctx, owner, os.Args[2], count); err != nil {
+			return err
+		}
+		fmt.Println(s.AutolikeStatus(ctx, owner))
+		return nil
 	case "status":
 		if err = s.Store.Check(ctx); err != nil {
 			return err

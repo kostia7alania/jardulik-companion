@@ -14,15 +14,17 @@ import (
 )
 
 type autoFixture struct {
-	worker   *Autoliker
-	now      time.Time
-	full     map[int64]Profile
-	feed     []Profile
-	sent     []int64
-	requests []string
-	results  []string
-	hook     func(*http.Request)
-	freeze   bool
+	worker    *Autoliker
+	now       time.Time
+	full      map[int64]Profile
+	feed      []Profile
+	feedPages map[string][]Profile
+	fire      *int64
+	sent      []int64
+	requests  []string
+	results   []string
+	hook      func(*http.Request)
+	freeze    bool
 }
 
 func newAutoFixture(t *testing.T) *autoFixture {
@@ -57,12 +59,19 @@ func newAutoFixture(t *testing.T) *autoFixture {
 		switch r.URL.Path {
 		case "/user/getMe":
 			body = fmt.Sprintf(`{"userId":%s,"type":1,"freezeState":%t}`, r.URL.Query().Get("userId"), f.freeze)
+			if f.fire != nil {
+				body = strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"fire":%d}`, *f.fire)
+			}
 		case "/user/getUsers":
 			if r.URL.Query().Get("all") != "0" {
 				t.Fatal("auto consumed all=1 discovery")
 			}
-			b, _ := json.Marshal(f.feed)
-			if f.feed == nil {
+			feed := f.feed
+			if f.feedPages != nil {
+				feed = f.feedPages[r.URL.Query().Get("pageNumber")]
+			}
+			b, _ := json.Marshal(feed)
+			if feed == nil {
 				b = []byte(`[]`)
 			}
 			body = string(b)
