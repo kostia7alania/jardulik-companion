@@ -66,7 +66,9 @@ func TestReactionMessageBirthdayUsesCurrentRawAndRetainsUnknownIntent(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	newProfile := Profile{"userId": int64(81), "age": int64(23), "height": int64(170), "name": "New fixture", "birthday": "2003-02-20T00:00:00"}
+	now := time.Now()
+	birth := now.In(time.FixedZone("UTC+3", 3*60*60)).AddDate(-24, 0, 0).Format("2006-01-02")
+	newProfile := Profile{"userId": int64(81), "age": int64(24), "height": int64(170), "name": "New fixture", "birthday": birth}
 	if _, err = store.ArchiveViewed(ctx, 1, []Profile{newProfile}, "birthday-new-fixture"); err != nil {
 		t.Fatal(err)
 	}
@@ -77,16 +79,10 @@ func TestReactionMessageBirthdayUsesCurrentRawAndRetainsUnknownIntent(t *testing
 	if current.VersionID == oldSnapshot.VersionID {
 		t.Fatal("fixture did not replace the current raw profile")
 	}
-	wantMessage, wantIndex, err := birthdayReactionMessage(current.Profile, username, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldMessage, oldIndex, err := birthdayReactionMessage(oldSnapshot.Profile, username, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if wantMessage == oldMessage && wantIndex == oldIndex {
-		t.Fatal("fixture must distinguish the old and current birthday")
+	wantMessage := nearbyBirthdayGreeting(current.Profile, username, now)
+	const wantIndex = -1
+	if wantMessage == "" {
+		t.Fatal("fixture must be inside the birthday window")
 	}
 	session, err := store.Session(ctx, 1)
 	if err != nil {

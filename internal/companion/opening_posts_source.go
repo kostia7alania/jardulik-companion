@@ -191,7 +191,7 @@ func (s *Service) openingPostItemTx(ctx context.Context, tx *sql.Tx, expected Se
 		if !current {
 			rule = "Нет текущей анкеты в очереди; текст сейчас не выбран."
 		} else {
-			quote, rule, personal, err = openingPreviewTx(ctx, tx, s.Config.OwnerID, expected.UserID, id, policy, profile)
+			quote, rule, personal, err = openingPreviewTx(ctx, tx, s.Config.OwnerID, expected.UserID, id, policy, profile, s.Archiver.now())
 			if err != nil {
 				return item, err
 			}
@@ -290,7 +290,7 @@ func (s *Service) openingPostItemTx(ctx context.Context, tx *sql.Tx, expected Se
 	return item, nil
 }
 
-func openingPreviewTx(ctx context.Context, tx *sql.Tx, owner, upstream, profileID int64, policy ReactionMessagePolicy, profile Profile) (message, rule string, personal bool, err error) {
+func openingPreviewTx(ctx context.Context, tx *sql.Tx, owner, upstream, profileID int64, policy ReactionMessagePolicy, profile Profile, now time.Time) (message, rule string, personal bool, err error) {
 	age, known := autoInteger(profile["age"])
 	if !known || age < 18 || age > 111 || birthdayGreetingMinorDOB(profile, time.Now().UTC()) {
 		return "", "Отправка остановлена: нет подтверждённого возраста 18+.", false, nil
@@ -305,20 +305,19 @@ func openingPreviewTx(ctx context.Context, tx *sql.Tx, owner, upstream, profileI
 	case "off":
 		return "", "Сообщения сейчас выключены.", false, nil
 	case "birthday":
-		if policy.PreferDrafts {
-			message, personal, err = reactionDraftMessageTx(ctx, tx, owner, upstream, profileID, policy.TelegramUsername, profile)
-			if err != nil {
-				return
-			}
+		var index int64
+		var mode string
+		message, index, mode, err = birthdayOpeningTx(ctx, tx, owner, upstream, profileID, policy, profile, now)
+		if err != nil {
+			return
 		}
-		if personal {
+		personal = mode == "personal"
+		switch {
+		case personal:
 			rule = "Персональная заготовка: owner/account/handle и strict8 совпадают."
-		} else {
-			var index int64
-			message, index, err = birthdayReactionMessage(profile, policy.TelegramUsername, policy.NextCursor)
-			if err != nil {
-				return
-			}
+		case index == -1:
+			rule = "Поздравление в пределах трёх дней от дня рождения по UTC+3."
+		default:
 			rule = fmt.Sprintf("Запасной birthday: календарная тема %s · template=%d · cursor не изменён.", birthdayGreetingSign(profile, time.Now().UTC()), index)
 		}
 	case "first", "rotate":

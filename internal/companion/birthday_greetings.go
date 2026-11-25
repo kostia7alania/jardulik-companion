@@ -106,6 +106,32 @@ func renderBirthdayGreeting(text, name, telegramUsername string) string {
 	return strings.Replace(text, "{telegram_username}", telegramUsername, 1)
 }
 
+func nearbyBirthdayGreeting(profile Profile, username string, now time.Time) string {
+	birth, ok := birthdayGreetingDate(profile)
+	local := now.In(time.FixedZone("UTC+3", 3*60*60))
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+	if !ok || birth.After(today) || birthdayGreetingMinorDOB(profile, today) {
+		return ""
+	}
+	for days := -3; days <= 3; days++ {
+		day := today.AddDate(0, 0, days)
+		if day.Month() != birth.Month() || day.Day() != birth.Day() {
+			continue
+		}
+		var greeting string
+		switch {
+		case days < 0:
+			greeting = "С прошедшим! Что было самым классным в тот день?)"
+		case days == 0:
+			greeting = "С днём рождения! Пусть сегодня случится что-нибудь, что захочется запомнить)"
+		default:
+			greeting = "С наступающим днём рождения! Уже придумала, как хочешь его провести?)"
+		}
+		return renderBirthdayGreeting("{name}, привет!\n\n"+greeting+"\n\n✈️ Если захочется ответить в Telegram, я там @{telegram_username}", birthdayGreetingName(profile), username)
+	}
+	return ""
+}
+
 func birthdayGreetingName(profile Profile) string {
 	for _, key := range []string{"firstName", "name"} {
 		name, ok := profile[key].(string)

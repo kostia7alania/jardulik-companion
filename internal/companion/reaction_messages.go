@@ -357,27 +357,9 @@ func (s *Store) preparePositiveMessage(ctx context.Context, owner, action int64,
 		p := policy
 		mode, revision = p.Mode, p.Revision
 		if mode == "birthday" {
-			age, known := autoInteger(currentTarget["age"])
-			if !known || age < 18 {
-				return nil, ErrReactionMessageTargetAge
-			}
-			if birthdayGreetingMinorDOB(currentTarget, time.Now().UTC()) {
-				return nil, ErrReactionMessageTargetAge
-			}
-			found := false
-			if p.PreferDrafts {
-				message, found, err = reactionDraftMessageTx(ctx, tx, owner, session.UserID, target.ID, p.TelegramUsername, currentTarget)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if found {
-				mode = "personal"
-			} else {
-				message, slot, err = birthdayReactionMessage(currentTarget, p.TelegramUsername, p.NextCursor)
-				if err != nil {
-					return nil, err
-				}
+			message, slot, mode, err = birthdayOpeningTx(ctx, tx, owner, session.UserID, target.ID, p, currentTarget, time.Now())
+			if err != nil {
+				return nil, err
 			}
 		} else if mode != "off" {
 			slot = 0

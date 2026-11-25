@@ -182,6 +182,21 @@ func reactionDraftHoldTx(ctx context.Context, tx *sql.Tx, owner, upstream, profi
 	}
 	return nil
 }
+func birthdayOpeningTx(ctx context.Context, tx *sql.Tx, owner, upstream, target int64, policy ReactionMessagePolicy, profile Profile, now time.Time) (message string, slot int64, mode string, err error) {
+	if message = nearbyBirthdayGreeting(profile, policy.TelegramUsername, now); message != "" {
+		return message, -1, "birthday", nil
+	}
+	if policy.PreferDrafts {
+		var found bool
+		message, found, err = reactionDraftMessageTx(ctx, tx, owner, upstream, target, policy.TelegramUsername, profile)
+		if found || err != nil {
+			return message, -1, "personal", err
+		}
+	}
+	message, slot, err = birthdayReactionMessage(profile, policy.TelegramUsername, policy.NextCursor)
+	return message, slot, "birthday", err
+}
+
 func reactionDraftMessageTx(ctx context.Context, tx *sql.Tx, owner, upstream, profile int64, handle string, current Profile) (string, bool, error) {
 	_, hash, err := reactionDraftContent(current)
 	if err != nil {

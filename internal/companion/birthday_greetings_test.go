@@ -12,6 +12,38 @@ import (
 	"unicode/utf8"
 )
 
+func TestNearbyBirthdayGreetingUsesLocalCalendar(t *testing.T) {
+	for _, tc := range []struct {
+		name, birthday, at, want string
+	}{
+		{"today after Moscow midnight", "2000-01-01", "2026-12-31T21:00:00Z", "С днём рождения!"},
+		{"three days ahead across New Year", "2000-01-02", "2026-12-30T12:00:00Z", "С наступающим днём рождения!"},
+		{"three days after across New Year", "2000-12-31", "2027-01-03T12:00:00Z", "С прошедшим!"},
+		{"too early", "2000-01-05", "2027-01-01T12:00:00Z", ""},
+		{"too late", "2000-01-01", "2027-01-05T12:00:00Z", ""},
+		{"no leap day this year", "2000-02-29", "2027-02-28T12:00:00Z", ""},
+		{"minor with conflicting age", "2011-01-01", "2027-01-01T12:00:00Z", ""},
+		{"invalid birthday", "2000-02-30", "2027-03-01T12:00:00Z", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now, err := time.Parse(time.RFC3339, tc.at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := nearbyBirthdayGreeting(Profile{"age": 25, "name": "Ира", "birthday": tc.birthday}, "fixture_user", now)
+			if tc.want == "" {
+				if got != "" {
+					t.Fatalf("unexpected greeting: %q", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.want) || !strings.HasPrefix(got, "Ира, привет!") || !strings.HasSuffix(got, "@fixture_user") || validateReactionMessage(got) != nil {
+				t.Fatalf("wrong greeting: %q", got)
+			}
+		})
+	}
+}
+
 func TestBirthdayGreetingCatalogAndExactRotation(t *testing.T) {
 	if birthdayGreetingCatalogError != nil {
 		t.Fatal(birthdayGreetingCatalogError)
