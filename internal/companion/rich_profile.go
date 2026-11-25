@@ -77,13 +77,18 @@ func BuildRichProfileCard(p StoredProfile, jobs []MediaJob, postLink string) (Ri
 	if remaining == fold {
 		return card, errors.New("rich profile ID details mismatch")
 	}
-	blocks = append(blocks, map[string]any{"type": "expandable_blockquote", "text": []any{
+	detailsText := []any{
 		map[string]any{"type": "url", "text": "Jardulik", "url": jardulikProfileURL(p.ID)},
 		": ",
 		map[string]any{"type": "button", "button": map[string]any{"text": idText, "copy_text": map[string]any{"text": idText}}},
 		remaining,
 		map[string]any{"type": "code", "text": pretty.String()},
-	}})
+	}
+	const detailsSummary = "Данные анкеты"
+	blocks = append(blocks, map[string]any{
+		"type": "details", "summary": detailsSummary,
+		"blocks": []any{map[string]any{"type": "paragraph", "text": detailsText}},
+	})
 	footer = strings.TrimSpace(footer)
 	footerText := footer
 	if footerText != "" {
@@ -93,7 +98,7 @@ func BuildRichProfileCard(p StoredProfile, jobs []MediaJob, postLink string) (Ri
 	if len(media) > 1 {
 		bodyCopies += len(media)
 	}
-	otherText := fold + pretty.String() + footerText
+	otherText := detailsSummary + fold + pretty.String() + footerText
 	card.TextBytes = bodyCopies*len(body) + len(otherText)
 	card.TextCharacters = bodyCopies*utf8.RuneCountInString(body) + utf8.RuneCountInString(otherText)
 	if card.TextCharacters > 32768 {

@@ -96,7 +96,7 @@ func TestRichDeliveryPrivateOneMessagePreservesFullJSONAndActiveCard(t *testing.
 		t.Fatalf("wrong rich delivery: %v %+v", methods, request)
 	}
 	encodedJSON, _ := json.Marshal(pretty.String())
-	if !bytes.Contains(request.Content, encodedJSON) || !bytes.Contains(request.Content, []byte(`"expandable_blockquote"`)) {
+	if !bytes.Contains(request.Content, encodedJSON) || !bytes.Contains(request.Content, []byte(`"type":"details"`)) {
 		t.Fatal("complete source JSON missing from rich card")
 	}
 	marker, err := loadRichCardMarker(ctx, s.Store, 1, 300)

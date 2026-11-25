@@ -45,6 +45,9 @@ func (s *Service) ScheduleCaptionMaintenance(ctx context.Context) error {
 	if _, err = tx.ExecContext(ctx, "UPDATE meta SET value=value WHERE key='caption_design_revision'"); err != nil {
 		return err
 	}
+	if err = s.scheduleRichProfileDetailsTx(ctx, tx); err != nil {
+		return err
+	}
 	var revision string
 	if err = tx.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='caption_design_revision'").Scan(&revision); err != nil {
 		return err
@@ -102,6 +105,36 @@ func (s *Service) ScheduleCaptionMaintenance(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// The collapsed details layout changes only marked Rich cards.
+func (s *Service) scheduleRichProfileDetailsTx(ctx context.Context, tx *sql.Tx) error {
+	const key = "caption_rich_profile_details_v1"
+	var scheduled bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)", key).Scan(&scheduled); err != nil || scheduled {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `WITH cards(kind,receipt,owner,version,inventory,source,chat,thread) AS (
+ SELECT 'archive',av.version_id,av.owner_id,av.version_id,av.message_ids,av.source_sha,?,av.thread_id
+ FROM archive_versions av JOIN archive_profile_repairs l ON l.version_id=av.version_id AND l.state='sent'
+ JOIN meta m ON m.key='rich_card:'||?||':'||json_extract(CASE WHEN json_valid(av.message_ids) THEN av.message_ids END,'$[0]')
+ WHERE av.state IN ('sent','partial') AND av.thread_id>0
+ UNION ALL
+ SELECT 'private',d.id,d.owner_id,d.version_id,d.message_ids,'',d.owner_id,0
+ FROM deliveries d JOIN meta m ON m.key='rich_card:'||d.owner_id||':'||json_extract(CASE WHEN json_valid(d.message_ids) THEN d.message_ids END,'$[0]')
+ WHERE d.state='sent'
+ ) INSERT INTO caption_maintenance_jobs(revision,kind,receipt_id,owner_id,version_id,inventory,source_sha,chat_id,thread_id)
+ SELECT ?,kind,receipt,owner,version,inventory,source,chat,thread FROM cards WHERE true
+ ON CONFLICT(revision,kind,receipt_id) DO UPDATE SET state='pending',attempts=0,next_attempt=0,error='',updated_at=CURRENT_TIMESTAMP
+ WHERE caption_maintenance_jobs.owner_id=excluded.owner_id AND caption_maintenance_jobs.version_id=excluded.version_id
+ AND caption_maintenance_jobs.inventory=excluded.inventory AND caption_maintenance_jobs.source_sha=excluded.source_sha
+ AND caption_maintenance_jobs.chat_id=excluded.chat_id AND caption_maintenance_jobs.thread_id=excluded.thread_id`,
+		s.Config.BackupChatID, s.Config.BackupChatID, captionDesignRevision)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES(?,'scheduled')", key)
+	return err
 }
 
 // A scoped pass uses existing v3 jobs; archive/private/presence snapshots stay as-is.
@@ -394,7 +427,11 @@ func (w *captionMaintenanceWorker) prepare(ctx context.Context, j *captionMainte
 		if err != nil {
 			return "", nil, errCaptionMaintenanceReceipt
 		}
-		return "editMessageText", map[string]any{"chat_id": j.chat, "message_id": ids[0], "rich_message": rich}, nil
+		payload := map[string]any{"chat_id": j.chat, "message_id": ids[0], "rich_message": rich}
+		if j.kind == "private" {
+			payload["reply_markup"] = s.privateProfileButtons(ctx, j.owner, p, len(photoExifBlocks(selectedProfilePhotos(jobs))) > 0, false)
+		}
+		return "editMessageText", payload, nil
 	}
 	photos := selectedProfilePhotos(jobs)
 	if archiveTextOnly {

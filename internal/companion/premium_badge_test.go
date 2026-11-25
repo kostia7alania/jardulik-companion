@@ -82,7 +82,7 @@ func TestPremiumBadgeSharedPrivateArchiveAndRichKeepsExactRaw(t *testing.T) {
 	if first, _, _ := strings.Cut(paragraph, "\n"); first != heading {
 		t.Fatal("rich card bypassed shared premium heading")
 	}
-	quote := blocks[1].(map[string]any)["text"].([]any)
+	quote := richProfileDetailsText(t, blocks[1])
 	code := quote[len(quote)-1].(map[string]any)
 	if code["text"] != pretty.String() {
 		t.Fatal("rich source JSON changed")

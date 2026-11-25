@@ -40,6 +40,19 @@ func richAck(n int) json.RawMessage {
 	return raw
 }
 
+func richProfileDetailsText(t *testing.T, value any) []any {
+	t.Helper()
+	details := value.(map[string]any)
+	if details["type"] != "details" || details["summary"] != "Данные анкеты" || details["is_open"] != nil {
+		t.Fatalf("profile details must be closed by default: %v", details)
+	}
+	blocks := details["blocks"].([]any)
+	if len(blocks) != 1 || blocks[0].(map[string]any)["type"] != "paragraph" {
+		t.Fatalf("wrong details body: %v", blocks)
+	}
+	return blocks[0].(map[string]any)["text"].([]any)
+}
+
 func richProfileTextValue(t *testing.T, value any) string {
 	t.Helper()
 	switch value := value.(type) {
@@ -111,9 +124,8 @@ func TestRichProfileSourceBodyAndAllMediaShapes(t *testing.T) {
 			blocks := card.Content["blocks"].([]any)
 			body, _, _, _ := splitPhotoFooter(profileText(p))
 			assertRichProfileCaptions(t, card.Content, n, body)
-			quote := blocks[1].(map[string]any)
-			parts := quote["text"].([]any)
-			if quote["type"] != "expandable_blockquote" || !strings.HasPrefix(richProfileTextValue(t, parts), "Jardulik: 77\n") || !strings.Contains(richProfileTextValue(t, parts), "❔ языки\n") {
+			parts := richProfileDetailsText(t, blocks[1])
+			if !strings.HasPrefix(richProfileTextValue(t, parts), "Jardulik: 77\n") || !strings.Contains(richProfileTextValue(t, parts), "❔ языки\n") {
 				t.Fatal("fold order/shape changed")
 			}
 			button := parts[2].(map[string]any)["button"].(map[string]any)
@@ -134,7 +146,7 @@ func TestRichProfileSourceBodyAndAllMediaShapes(t *testing.T) {
 			if strings.Contains(footerText, "пост") {
 				t.Fatal("redundant post footer returned")
 			}
-			otherText := richProfileTextValue(t, parts) + footerText
+			otherText := "Данные анкеты" + richProfileTextValue(t, parts) + footerText
 			if card.JSONBytes != pretty.Len() || card.JSONCharacters != utf8.RuneCount(pretty.Bytes()) ||
 				card.TextBytes != bodyCopies*len(body)+len(otherText) ||
 				card.TextCharacters != bodyCopies*utf8.RuneCountInString(body)+utf8.RuneCountInString(otherText) {
@@ -184,8 +196,7 @@ func TestRichProfileHeadingLinksAndSourceIDCopiesInsideDetails(t *testing.T) {
 			t.Fatal("photo caption did not keep its linked neutral heading", heading)
 		}
 	}
-	quote := blocks[1].(map[string]any)
-	parts := quote["text"].([]any)
+	parts := richProfileDetailsText(t, blocks[1])
 	serviceLink := parts[0].(map[string]any)
 	if serviceLink["type"] != "url" || serviceLink["text"] != "Jardulik" || serviceLink["url"] != jardulikProfileURL(p.ID) || parts[1] != ": " || parts[2].(map[string]any)["type"] != "button" {
 		t.Fatal("clean service link and copyable source ID must be the first quoted detail")
@@ -390,7 +401,7 @@ func TestRichUserIDCopiesSourceIdentityAndLinksCleanProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := card.Content["blocks"].([]any)[1].(map[string]any)["text"].([]any)
+	parts := richProfileDetailsText(t, card.Content["blocks"].([]any)[1])
 	link := parts[0].(map[string]any)
 	button := parts[2].(map[string]any)["button"].(map[string]any)
 	if link["text"] != "Jardulik" || link["url"] != jardulikProfileURL(115) || parts[1] != ": " || button["text"] != "115" || button["copy_text"].(map[string]any)["text"] != "115" {

@@ -22,6 +22,7 @@ type maintenanceInput struct {
 	Caption string          `json:"caption"`
 	Text    string          `json:"text"`
 	Rich    json.RawMessage `json:"rich_message"`
+	Markup  json.RawMessage `json:"reply_markup"`
 }
 
 func maintenanceTelegram(t *testing.T, s *Service, call func(*http.Request, maintenanceInput) (string, error)) {
@@ -278,6 +279,13 @@ func TestCaptionMaintenanceRichSingleMessageUsesConfirmedFileIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := s.ScheduleCaptionMaintenance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB.Exec(`UPDATE caption_maintenance_jobs SET state='done';
+ DELETE FROM meta WHERE key='caption_rich_profile_details_v1'`); err != nil {
+		t.Fatal(err)
+	}
 	refs := []string{"AgACsynthetic1", "AgACsynthetic2"}
 	maintenanceRichMarker(t, s, s.Config.BackupChatID, 101, 123, p.VersionID, 55, refs)
 	maintenanceRichMarker(t, s, 123, 201, 123, p.VersionID, 0, refs)
@@ -295,6 +303,9 @@ func TestCaptionMaintenanceRichSingleMessageUsesConfirmedFileIDs(t *testing.T) {
 		}
 		if strings.Contains(string(input.Rich), "attach://") || !strings.Contains(string(input.Rich), refs[0]) || !strings.Contains(string(input.Rich), refs[1]) {
 			t.Fatal("rich edit did not reuse all confirmed photo IDs")
+		}
+		if !strings.Contains(string(input.Rich), `"type":"details"`) || input.Chat == 123 && !strings.Contains(string(input.Markup), `"inline_keyboard"`) {
+			t.Fatal("rich refresh lost the closed details or private keyboard")
 		}
 		return maintenanceSuccess(s, input), nil
 	})

@@ -127,7 +127,7 @@ func TestCaptionMaintenanceRichKeepsInlineCopyWithoutLegacyKeyboard(t *testing.T
 	if err != nil || method != "editMessageText" || payload["message_id"] != int64(101) || payload["reply_markup"] != nil {
 		t.Fatal("rich card gained a redundant legacy keyboard", err)
 	}
-	parts := payload["rich_message"].(map[string]any)["blocks"].([]any)[1].(map[string]any)["text"].([]any)
+	parts := richProfileDetailsText(t, payload["rich_message"].(map[string]any)["blocks"].([]any)[1])
 	button := parts[2].(map[string]any)["button"].(map[string]any)
 	if button["copy_text"].(map[string]any)["text"] != strconv.FormatInt(p.ID, 10) {
 		t.Fatal("rich card lost its inline source-userId clipboard action")
