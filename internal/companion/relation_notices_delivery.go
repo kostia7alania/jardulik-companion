@@ -289,11 +289,10 @@ func (s *Service) deliverRelationNotice(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		var buttons []map[string]string
+		var keyboard any
 		if contact := s.telegramContactButton(send, s.Config.OwnerID, post.Profile); contact != nil {
-			buttons = append(buttons, contact)
+			keyboard = map[string]any{"inline_keyboard": [][]map[string]string{{contact}}}
 		}
-		keyboard := map[string]any{"inline_keyboard": [][]map[string]string{append(buttons, jardulikAppButton())}}
 		// A confirmed 429 can retry the same route. A POST failure never changes it to text.
 		if !attempted {
 			mediaVersion = version

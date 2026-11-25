@@ -58,7 +58,6 @@ func TestRelationNoticeDeliveryUsesOnlyConfirmedOwnedThread(t *testing.T) {
 	const contactURL = "https://t.me/Example16"
 
 	for i, title := range []string{"💘 У вас взаимная симпатия!", "❤️ Вам поставили лайк"} {
-		wantButtons := []map[string]string{jardulikAppButton()}
 		if i == 1 {
 			bot := f.s.Config.SourceBotID
 			_, err := f.s.Store.SaveContactEvidence(ctx, 123, ContactEvidenceInput{
@@ -70,7 +69,6 @@ func TestRelationNoticeDeliveryUsesOnlyConfirmedOwnedThread(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantButtons = []map[string]string{{"text": "💬 Telegram", "url": contactURL}, jardulikAppButton()}
 		}
 		did, err := f.s.deliverRelationNotice(ctx)
 		if err != nil || !did {
@@ -90,12 +88,19 @@ func TestRelationNoticeDeliveryUsesOnlyConfirmedOwnedThread(t *testing.T) {
 		}) || validMessageEntities(body, entities) != nil {
 			t.Fatalf("body = %q, entities = %#v", body, entities)
 		}
-		var markup map[string][][]map[string]string
-		if err := json.Unmarshal(f.bodies[i]["reply_markup"], &markup); err != nil {
-			t.Fatal(err)
+		rawMarkup, hasMarkup := f.bodies[i]["reply_markup"]
+		if i == 0 && hasMarkup {
+			t.Fatalf("notice without a Telegram contact has buttons: %s", rawMarkup)
 		}
-		if !reflect.DeepEqual(markup["inline_keyboard"], [][]map[string]string{wantButtons}) {
-			t.Fatalf("wrong notice buttons: %#v", markup)
+		if i == 1 {
+			var markup map[string][][]map[string]string
+			if err := json.Unmarshal(rawMarkup, &markup); err != nil {
+				t.Fatal(err)
+			}
+			want := [][]map[string]string{{{"text": "💬 Telegram", "url": contactURL}}}
+			if !reflect.DeepEqual(markup["inline_keyboard"], want) {
+				t.Fatalf("wrong notice buttons: %#v", markup)
+			}
 		}
 	}
 	if did, err := f.s.deliverRelationNotice(ctx); err != nil || did {
@@ -297,12 +302,8 @@ func TestRelationNoticeDeliveryUsesVerifiedPhotoFromConfirmedVersion(t *testing.
 					validMessageEntities(call.fields["caption"], entities) != nil {
 					t.Fatalf("wrong caption entities: %#v", entities)
 				}
-				var markup map[string][][]map[string]string
-				if err := json.Unmarshal([]byte(call.fields["reply_markup"]), &markup); err != nil {
-					t.Fatal(err)
-				}
-				if !reflect.DeepEqual(markup["inline_keyboard"], [][]map[string]string{{jardulikAppButton()}}) {
-					t.Fatalf("wrong photo notice buttons: %#v", markup)
+				if markup := call.fields["reply_markup"]; markup != "" {
+					t.Fatalf("photo notice without a Telegram contact has buttons: %s", markup)
 				}
 				if unknown {
 					return "", errors.New("photo acknowledgement lost")

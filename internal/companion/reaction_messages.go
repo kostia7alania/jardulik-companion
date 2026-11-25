@@ -259,6 +259,11 @@ func (s *Store) preparePositiveMessage(ctx context.Context, owner, action int64,
 	if err := s.initReactionMessages(ctx); err != nil {
 		return nil, err
 	}
+	if automatic {
+		if err := s.initRelations(ctx); err != nil {
+			return nil, err
+		}
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

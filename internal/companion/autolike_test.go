@@ -181,6 +181,56 @@ func TestAutoFavoritesFirstThenFreshStrictFeedNeverGlobalArchive(t *testing.T) {
 		t.Fatal("favorite removed after sending")
 	}
 }
+func TestAutoSkipsConfirmedMutualsAndContinues(t *testing.T) {
+	ctx := context.Background()
+	f := newAutoFixture(t)
+	s := f.worker.Service.Store
+	for _, id := range []int64{7, 8, 9} {
+		f.add(t, 1, id, 23, true)
+	}
+	if err := s.initRelations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	addRelation := func(owner, upstream, profile int64, mutual bool) {
+		result, err := s.DB.ExecContext(ctx, `INSERT INTO relation_batches(owner_id,upstream_id,mutual,source_page,raw_json) VALUES(?,?,?,1,'[]')`, owner, upstream, mutual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch, err := result.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.DB.ExecContext(ctx, `INSERT INTO relation_profiles(batch_id,owner_id,profile_id,position,raw_json) VALUES(?,?,?,0,'{}')`, batch, owner, profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addRelation(1, 101, 7, true)
+	addRelation(1, 101, 9, false)
+	addRelation(1, 103, 9, true)
+	addRelation(2, 101, 9, true)
+	if err := f.worker.Start(ctx, 1, "series", 1); err != nil {
+		t.Fatal(err)
+	}
+	f.step(t)
+	if len(f.requests) != 0 {
+		t.Fatalf("known mutual triggered a source request: %v", f.requests)
+	}
+	f.hook = func(r *http.Request) {
+		if r.URL.Path == "/user/getMe" {
+			addRelation(1, 101, 8, true)
+			f.hook = nil
+		}
+	}
+	f.step(t)
+	if len(f.sent) != 0 {
+		t.Fatalf("mutual discovered during preflight was liked: %v", f.sent)
+	}
+	f.step(t)
+	if len(f.sent) != 1 || f.sent[0] != 9 {
+		t.Fatalf("incoming-only candidate lost or series stopped early: %v", f.sent)
+	}
+}
+
 func TestAutoFilterChangeInvalidatesPendingProvenance(t *testing.T) {
 	f := newAutoFixture(t)
 	f.feed = []Profile{{"userId": 1, "age": 23, "height": 170}}

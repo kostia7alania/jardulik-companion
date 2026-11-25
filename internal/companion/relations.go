@@ -27,6 +27,23 @@ CREATE TABLE IF NOT EXISTS relation_profiles (
 );
 CREATE INDEX IF NOT EXISTS relation_owner_profile ON relation_profiles(owner_id,profile_id);`
 
+var errKnownMutual = errors.New("по анкете уже подтверждена взаимность")
+
+func checkKnownMutual(ctx context.Context, q reactionQuerier, owner, upstream, profile int64) error {
+	var known bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM relation_profiles p JOIN relation_batches b ON b.id=p.batch_id AND b.owner_id=p.owner_id
+ WHERE p.owner_id=? AND p.profile_id=? AND b.upstream_id=? AND b.mutual=1
+ )`, owner, profile, upstream).Scan(&known)
+	if err != nil {
+		return err
+	}
+	if known {
+		return errKnownMutual
+	}
+	return nil
+}
+
 func (s *Store) initRelations(ctx context.Context) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

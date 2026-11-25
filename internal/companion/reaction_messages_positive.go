@@ -282,6 +282,11 @@ func (s *Store) markPositiveAttempt(ctx context.Context, owner, action int64, ex
 	if err = tx.QueryRowContext(ctx, "SELECT profile_id FROM reaction_message_intents WHERE action_id=? AND owner_id=?", action, owner).Scan(&target); err != nil {
 		return err
 	}
+	if automatic {
+		if err = checkKnownMutual(ctx, tx, owner, expected.UserID, target); err != nil {
+			return err
+		}
+	}
 	if err = s.checkDebugPositive(dispatchCtx, tx, owner, target); err != nil {
 		return err
 	}

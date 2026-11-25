@@ -568,6 +568,14 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
+	if err = s.Store.initRelations(ctx); err != nil {
+		return true, err
+	}
+	if err = checkKnownMutual(ctx, s.Store.DB, j.Owner, j.UserID, c.id); errors.Is(err, errKnownMutual) {
+		return true, a.candidateState(ctx, j, c.id, "skipped")
+	} else if err != nil {
+		return true, err
+	}
 	if ok, e := s.Store.CanAttemptLike(ctx, j.Owner, c.id, a.now()); !ok {
 		var blocked *ActionBlockedError
 		if errors.As(e, &blocked) && blocked.State == "quota_waiting" && blocked.RetryAt.After(a.now()) {
@@ -626,7 +634,7 @@ func (a *Autoliker) Step(ctx context.Context) (bool, error) {
 	dispatchCtx := context.WithValue(ctx, automaticDispatchContextKey{}, automaticDispatchBinding{Owner: j.Owner, RunID: j.RunID, Generation: j.Generation, Upstream: j.UserID, FilterHash: j.FilterHash})
 	result, err := s.Client.AutomaticLikeGuarded(dispatchCtx, j.Owner, c.id, func(ctx context.Context) error { return a.guard(ctx, j) })
 	if err != nil {
-		if errors.Is(err, errPositiveAlreadyAttempted) || policy.OrdinaryWhenNoFire && errors.Is(err, ErrReactionMessageReviewHold) {
+		if errors.Is(err, errKnownMutual) || errors.Is(err, errPositiveAlreadyAttempted) || policy.OrdinaryWhenNoFire && errors.Is(err, ErrReactionMessageReviewHold) {
 			return true, a.candidateState(ctx, j, c.id, "skipped")
 		}
 		var cap *OwnLikeLimitError
