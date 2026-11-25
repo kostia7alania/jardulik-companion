@@ -187,8 +187,12 @@ func (u *Update) UnmarshalJSON(raw []byte) error {
 func NewTelegram(c Config) *Telegram {
 	return &Telegram{Token: c.Token, Base: strings.TrimRight(c.TelegramBase, "/"), HTTP: &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}}
 }
-func (t *Telegram) decode(res *http.Response, out any) (decodeErr error) {
+func (t *Telegram) decode(res *http.Response, out any, messageID int64) (decodeErr error) {
+	stage := "response_decode"
 	defer func() {
+		if decodeErr == nil {
+			return
+		}
 		ctx, method := context.Background(), ""
 		if res.Request != nil {
 			ctx = res.Request.Context()
@@ -198,12 +202,21 @@ func (t *Telegram) decode(res *http.Response, out any) (decodeErr error) {
 		}
 		failure := decodeErr
 		var te *TelegramError
-		if errors.As(failure, &te) && t.Token != "" {
-			description := strings.ReplaceAll(te.Description, t.Token, "[redacted]")
-			description = strings.ReplaceAll(description, url.QueryEscape(t.Token), "[redacted]")
-			failure = &TelegramError{Code: te.Code, Description: description, RetryAfter: te.RetryAfter}
+		var details []any
+		if messageID > 0 {
+			details = append(details, "message_id", messageID)
 		}
-		logOperationsFailure(ctx, "Telegram", method, "", 0, failure)
+		if errors.As(failure, &te) {
+			stage = "api_rejection"
+			if t.Token != "" {
+				description := strings.ReplaceAll(te.Description, t.Token, "[redacted]")
+				description = strings.ReplaceAll(description, url.QueryEscape(t.Token), "[redacted]")
+				failure = &TelegramError{Code: te.Code, Description: description, RetryAfter: te.RetryAfter}
+			}
+		} else if res.StatusCode > 0 {
+			details = append(details, "http_status", res.StatusCode)
+		}
+		logOperationsFailure(ctx, "Telegram", method, stage, 0, failure, details...)
 	}()
 	defer res.Body.Close()
 	var envelope struct {
@@ -216,17 +229,29 @@ func (t *Telegram) decode(res *http.Response, out any) (decodeErr error) {
 		} `json:"parameters"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&envelope); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			stage = "response_incomplete"
+		}
 		return errors.New("Telegram response interrupted or invalid")
 	}
 	if !envelope.OK {
+		if envelope.Code <= 0 {
+			return errors.New("Telegram response missing error code")
+		}
 		return &TelegramError{envelope.Code, envelope.Description, envelope.Parameters.RetryAfter}
 	}
 	if out != nil {
+		stage = "result_decode"
 		return json.Unmarshal(envelope.Result, out)
 	}
 	return nil
 }
 func (t *Telegram) Call(ctx context.Context, method string, payload, out any) error {
+	var messageID int64
+	if strings.HasPrefix(method, "editMessage") {
+		fields, _ := payload.(map[string]any)
+		messageID, _ = fields["message_id"].(int64)
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -238,10 +263,14 @@ func (t *Telegram) Call(ctx context.Context, method string, payload, out any) er
 	r.Header.Set("Content-Type", "application/json")
 	res, err := t.HTTP.Do(r)
 	if err != nil {
-		logOperationsFailure(ctx, "Telegram", method, "", 0, err)
+		var details []any
+		if messageID > 0 {
+			details = append(details, "message_id", messageID)
+		}
+		logOperationsFailure(ctx, "Telegram", method, "transport", 0, err, details...)
 		return fmt.Errorf("Telegram transport: %w", redactedTransportError(err))
 	}
-	return t.decode(res, out)
+	return t.decode(res, out, messageID)
 }
 func (t *Telegram) Upload(ctx context.Context, method string, chat, thread int64, path, caption, field string) (SentMessage, error) {
 	return t.upload(ctx, method, chat, thread, path, caption, field, nil)
@@ -331,7 +360,7 @@ func (t *Telegram) upload(ctx context.Context, method string, chat, thread int64
 		reader.CloseWithError(err)
 		return out, fmt.Errorf("Telegram upload: %w", redactedTransportError(err))
 	}
-	err = t.decode(res, &out)
+	err = t.decode(res, &out, 0)
 	return out, err
 }
 func (t *Telegram) SendDocument(ctx context.Context, chat, thread int64, path, caption string) (SentMessage, error) {
@@ -489,7 +518,7 @@ func (t *Telegram) SendAlbum(ctx context.Context, chat, thread int64, paths []st
 		}
 		return nil, errors.New("Telegram album transport failed; delivery outcome unknown")
 	}
-	if err = t.decode(res, &out); err != nil {
+	if err = t.decode(res, &out, 0); err != nil {
 		var rejected *TelegramError
 		if errors.As(err, &rejected) {
 			description := rejected.Description
@@ -661,7 +690,7 @@ func (t *Telegram) SendRichProfileCard(ctx context.Context, chat, thread int64, 
 			<-done
 			return out, fmt.Errorf("rich Telegram transport: %w", redactedTransportError(err))
 		}
-		decodeErr := t.decode(response, &out)
+		decodeErr := t.decode(response, &out, 0)
 		_ = reader.Close()
 		writeErr := <-done
 		if decodeErr != nil {

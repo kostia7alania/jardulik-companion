@@ -217,9 +217,9 @@ func (s *Service) appendOperationsRecordTx(ctx context.Context, tx *sql.Tx, reco
 	}
 	fingerprintFields := map[string]any{}
 	for key, value := range fields {
-		// Each failed photo job is still counted. Keep the latest job in the
-		// details and group its notification with other jobs of the same cause.
-		if key == "pid" || (key == "job_id" && fields["component"] == "media_jobs") {
+		// Keep the latest target in the details without making it a new alert.
+		if key == "pid" || (key == "job_id" && fields["component"] == "media_jobs") ||
+			(key == "message_id" && record.Message == "API operation failed" && fields["source"] == "Telegram") {
 			continue
 		}
 		fingerprintFields[key] = value

@@ -21,7 +21,7 @@ func TestOperationsAPIErrorsKeepDiagnosticsWithoutCredentials(t *testing.T) {
 	tg := &Telegram{Token: "private-bot-value"}
 	req, _ := http.NewRequest("POST", "https://telegram.test/botprivate-bot-value/sendMessage", nil)
 	response := &http.Response{Request: req, Body: io.NopCloser(strings.NewReader(`{"ok":false,"error_code":429,"description":"retry private-bot-value","parameters":{"retry_after":17}}`))}
-	if err := tg.decode(response, nil); err == nil {
+	if err := tg.decode(response, nil, 0); err == nil {
 		t.Fatal("API rejection was lost")
 	}
 	var record map[string]any
@@ -41,6 +41,57 @@ func TestOperationsAPIErrorsKeepDiagnosticsWithoutCredentials(t *testing.T) {
 	logOperationsFailure(context.Background(), "Jardulik", "GET", "/user/getMe?token=private", 123, errors.New("failed"))
 	if strings.Contains(output.String(), "token=private") {
 		t.Fatal("query parameters were logged")
+	}
+}
+
+func TestOperationsTelegramEditFailureDiagnostics(t *testing.T) {
+	const private = "private-bot-value"
+	for _, tc := range []struct {
+		name, body, stage, kind, description string
+		status                               int
+		transportErr                         error
+	}{
+		{name: "missing post", body: `{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`,
+			stage: "api_rejection", kind: "telegram_400", status: 400, description: "Bad Request: message to edit not found"},
+		{name: "not editable", body: `{"ok":false,"error_code":400,"description":"Bad Request: message can't be edited"}`,
+			stage: "api_rejection", kind: "telegram_400", status: 400, description: "Bad Request: message can't be edited"},
+		{name: "proxy error", body: "<html>private-bot-value</html>", stage: "response_decode", kind: "operation_failed", status: 502},
+		{name: "truncated response", body: `{"ok":`, stage: "response_incomplete", kind: "operation_failed", status: 200},
+		{name: "invalid result", body: `{"ok":true,"result":"private-bot-value"}`, stage: "result_decode", kind: "operation_failed", status: 200},
+		{name: "timeout", transportErr: context.DeadlineExceeded, stage: "transport", kind: "network_timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr, spool bytes.Buffer
+			before := slog.Default()
+			slog.SetDefault(slog.New(&operationsLogHandler{base: slog.NewJSONHandler(&stderr, nil), sink: &operationsLogSink{writer: &spool, role: RuntimePoster, boot: "edit"}}))
+			defer slog.SetDefault(before)
+			tg := &Telegram{Token: private, Base: "https://telegram.test", HTTP: &http.Client{Transport: archiveRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if tc.transportErr != nil {
+					return nil, tc.transportErr
+				}
+				return albumTestResponse(r, tc.status, tc.body), nil
+			})}}
+			var out SentMessage
+			if err := tg.Call(context.Background(), "editMessageText", map[string]any{"message_id": int64(4414), "text": private}, &out); err == nil {
+				t.Fatal("expected a failed edit")
+			}
+			for _, logs := range []string{stderr.String(), spool.String()} {
+				if strings.Contains(logs, private) {
+					t.Fatal("request or response leaked")
+				}
+			}
+			var record operationsLogRecord
+			if err := json.Unmarshal(spool.Bytes(), &record); err != nil {
+				t.Fatal(err)
+			}
+			fields := record.Fields
+			if fields["method"] != "editMessageText" || fields["message_id"] != float64(4414) || fields["stage"] != tc.stage || fields["kind"] != tc.kind {
+				t.Fatal("wrong edit diagnostics", fields)
+			}
+			if tc.status != 0 && fields["http_status"] != float64(tc.status) || tc.description != "" && fields["description"] != tc.description {
+				t.Fatal("wrong response diagnostics", fields)
+			}
+		})
 	}
 }
 

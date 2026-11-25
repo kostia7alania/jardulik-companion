@@ -3,14 +3,17 @@ package companion
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
-func logOperationsFailure(ctx context.Context, source, method, path string, owner int64, err error) {
+func logOperationsFailure(ctx context.Context, source, method, path string, owner int64, err error, details ...any) {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrProfileUnavailable) {
 		return
 	}
@@ -29,7 +32,11 @@ func logOperationsFailure(ctx context.Context, source, method, path string, owne
 			method = upstream.Method
 		}
 	}
-	attrs := []any{"source", source, "method", operationsSafeText(method, 60), "stage", operationsSafeText(path, 120), "kind", safeError(err)}
+	kind := safeError(err)
+	if source == "Telegram" && te == nil && path == "transport" {
+		kind = telegramTransportFailureKind(err)
+	}
+	attrs := []any{"source", source, "method", operationsSafeText(method, 60), "stage", operationsSafeText(path, 120), "kind", kind}
 	if owner > 0 {
 		attrs = append(attrs, "tenant", owner)
 	}
@@ -50,7 +57,24 @@ func logOperationsFailure(ctx context.Context, source, method, path string, owne
 			}
 		}
 	}
-	slog.WarnContext(ctx, "API operation failed", attrs...)
+	slog.WarnContext(ctx, "API operation failed", append(attrs, details...)...)
+}
+
+func telegramTransportFailureKind(err error) string {
+	var network net.Error
+	var dns *net.DNSError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return "network_timeout"
+	case errors.As(err, &dns):
+		return "dns_lookup_failed"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return "connection_interrupted"
+	default:
+		return "transport_failed"
+	}
 }
 
 // Only these Jardulik API routes and typed, non-secret query values enter logs.
