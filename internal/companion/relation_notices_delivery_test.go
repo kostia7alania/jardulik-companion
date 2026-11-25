@@ -55,8 +55,23 @@ func TestRelationNoticeDeliveryUsesOnlyConfirmedOwnedThread(t *testing.T) {
 	differentAccount := addRelationNoticeDeliveryEvent(t, f, 123, 5697, 91, "mutual")
 	mutual := addRelationNoticeDeliveryEvent(t, f, 123, 5696, 91, "mutual")
 	incoming := addRelationNoticeDeliveryEvent(t, f, 123, 5696, 91, "incoming")
+	const contactURL = "https://t.me/Example16"
 
 	for i, title := range []string{"💘 У вас взаимная симпатия!", "❤️ Вам поставили лайк"} {
+		wantButtons := []map[string]string{jardulikAppButton()}
+		if i == 1 {
+			bot := f.s.Config.SourceBotID
+			_, err := f.s.Store.SaveContactEvidence(ctx, 123, ContactEvidenceInput{
+				UpstreamID: 5696, ProfileID: 91, SourceBotID: bot, SourcePeerID: bot,
+				SourceLocatorKind: "telegram_web_dom", SourceMessageLocator: "data-mid:notice-fixture",
+				SourceMessageTimestamp: f.now.Add(-time.Minute).Unix(), ObservedAt: f.now,
+				ContactURL: contactURL, ProfileURL: jardulikProfileURL(91),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantButtons = []map[string]string{{"text": "💬 Telegram", "url": contactURL}, jardulikAppButton()}
+		}
 		did, err := f.s.deliverRelationNotice(ctx)
 		if err != nil || !did {
 			t.Fatalf("deliver = %v, %v", did, err)
@@ -74,6 +89,13 @@ func TestRelationNoticeDeliveryUsesOnlyConfirmedOwnedThread(t *testing.T) {
 			Type: "text_link", Offset: textUnits(prefix), Length: textUnits("Анкета"), URL: "https://t.me/c/123/191/1091",
 		}) || validMessageEntities(body, entities) != nil {
 			t.Fatalf("body = %q, entities = %#v", body, entities)
+		}
+		var markup map[string][][]map[string]string
+		if err := json.Unmarshal(f.bodies[i]["reply_markup"], &markup); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(markup["inline_keyboard"], [][]map[string]string{wantButtons}) {
+			t.Fatalf("wrong notice buttons: %#v", markup)
 		}
 	}
 	if did, err := f.s.deliverRelationNotice(ctx); err != nil || did {
@@ -274,6 +296,13 @@ func TestRelationNoticeDeliveryUsesVerifiedPhotoFromConfirmedVersion(t *testing.
 				if len(entities) != 2 || entities[1].URL != "https://t.me/c/123/191/1091" ||
 					validMessageEntities(call.fields["caption"], entities) != nil {
 					t.Fatalf("wrong caption entities: %#v", entities)
+				}
+				var markup map[string][][]map[string]string
+				if err := json.Unmarshal([]byte(call.fields["reply_markup"]), &markup); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(markup["inline_keyboard"], [][]map[string]string{{jardulikAppButton()}}) {
+					t.Fatalf("wrong photo notice buttons: %#v", markup)
 				}
 				if unknown {
 					return "", errors.New("photo acknowledgement lost")

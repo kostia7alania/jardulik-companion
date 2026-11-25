@@ -289,6 +289,11 @@ func (s *Service) deliverRelationNotice(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
+		var buttons []map[string]string
+		if contact := s.telegramContactButton(send, s.Config.OwnerID, post.Profile); contact != nil {
+			buttons = append(buttons, contact)
+		}
+		keyboard := map[string]any{"inline_keyboard": [][]map[string]string{append(buttons, jardulikAppButton())}}
 		// A confirmed 429 can retry the same route. A POST failure never changes it to text.
 		if !attempted {
 			mediaVersion = version
@@ -301,9 +306,9 @@ func (s *Service) deliverRelationNotice(ctx context.Context) (bool, error) {
 		attempted = true
 		var result SentMessage
 		if photo != "" {
-			result, err = a.TG.SendPhotoCard(send, s.Config.BackupChatID, post.Thread, photo, text, nil, entities)
+			result, err = a.TG.SendPhotoCard(send, s.Config.BackupChatID, post.Thread, photo, text, keyboard, entities)
 		} else {
-			result, err = a.TG.SendText(send, s.Config.BackupChatID, post.Thread, text, nil, entities)
+			result, err = a.TG.SendText(send, s.Config.BackupChatID, post.Thread, text, keyboard, entities)
 		}
 		if err == nil && (result.ID <= 0 || result.Chat.ID != s.Config.BackupChatID || result.ThreadID != post.Thread) {
 			err = errOpeningPostReceipt
