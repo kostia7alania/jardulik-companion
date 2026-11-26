@@ -50,6 +50,8 @@ type operationsLogSink struct {
 	seq    atomic.Uint64
 }
 
+type operationsDeliveryContextKey struct{}
+
 type operationsLogHandler struct {
 	base  slog.Handler
 	sink  *operationsLogSink
@@ -112,6 +114,10 @@ func (h *operationsLogHandler) Handle(ctx context.Context, record slog.Record) e
 	var baseErr error
 	if h.base.Enabled(ctx, record.Level) {
 		baseErr = h.base.Handle(ctx, record)
+	}
+	// Failures publishing this log already have their own delivery state.
+	if ctx.Value(operationsDeliveryContextKey{}) != nil {
+		return baseErr
 	}
 	if record.Level < slog.LevelWarn {
 		switch record.Message {

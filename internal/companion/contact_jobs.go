@@ -168,9 +168,20 @@ func (s *Store) ContactJobReady(ctx context.Context, job ContactJob, now time.Ti
 }
 
 func (s *Store) NextContactJob(ctx context.Context) (ContactJob, error) {
-	var empty ContactJob
 	if err := s.initContactJobs(ctx); err != nil {
+		return ContactJob{}, err
+	}
+	return s.nextContactJob(ctx)
+}
+
+func (s *Store) nextContactJob(ctx context.Context) (ContactJob, error) {
+	var empty ContactJob
+	var queued bool
+	if err := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM contact_requests WHERE state='queued')").Scan(&queued); err != nil {
 		return empty, err
+	}
+	if !queued {
+		return empty, sql.ErrNoRows
 	}
 	now := time.Now().UTC()
 	// An operator may have imported a contact after its job was queued.

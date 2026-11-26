@@ -122,9 +122,6 @@ func (s *Store) pinContactSync(ctx context.Context, owner int64, session Session
 }
 
 func (s *Store) nextContactSync(ctx context.Context, now time.Time) (*contactSyncJob, error) {
-	if err := s.initContactSync(ctx); err != nil {
-		return nil, err
-	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT b.owner_id,b.upstream_id,b.session_generation FROM business_contact_connections b
  JOIN users u ON u.id=b.owner_id JOIN sessions s ON s.owner_id=b.owner_id AND s.upstream_id=b.upstream_id
  LEFT JOIN contact_sync_state c ON c.owner_id=b.owner_id
@@ -207,22 +204,41 @@ func (s *Service) contactGap() time.Duration {
 }
 
 func (s *Service) runContacts(ctx context.Context) {
-	if err := s.Store.RecoverContactJobs(ctx); err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("contact worker recovery failed", "kind", safeError(err))
-		}
-		return
-	}
+	ready := false
 	for ctx.Err() == nil {
-		worked, err := s.ContactStep(ctx, s.Client.Now())
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Warn("contact worker stopped", "kind", safeError(err))
+		stage := "initialize"
+		var worked bool
+		var err error
+		if !ready {
+			err = s.Store.initContactSync(ctx)
+			if err == nil {
+				stage = "recover_jobs"
+				err = s.Store.RecoverContactJobs(ctx)
 			}
-			return
+			ready = err == nil
+		}
+		if ready {
+			stage = "contact_step"
+			worked, err = s.contactStep(ctx, s.Client.Now())
 		}
 		delay := time.Second
-		if worked {
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			reason := safeError(err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = "context_deadline"
+			}
+			attrs := []any{"stage", stage, "kind", reason}
+			var code interface{ Code() int }
+			if errors.As(err, &code) {
+				attrs = append(attrs, "sqlite_code", code.Code())
+			}
+			slog.Warn("contact worker retry scheduled", attrs...)
+			ready = false
+			delay = 10 * time.Second
+		} else if worked {
 			delay = s.contactGap()
 		}
 		if !sleep(ctx, delay) {
@@ -233,13 +249,23 @@ func (s *Service) runContacts(ctx context.Context) {
 
 // ContactStep performs one contact request or one page of the daily mutual check.
 func (s *Service) ContactStep(ctx context.Context, now time.Time) (bool, error) {
+	if s.foregroundPending() {
+		return false, ctx.Err()
+	}
+	if err := s.Store.initContactSync(ctx); err != nil {
+		return false, contactPersistence(err)
+	}
+	return s.contactStep(ctx, now)
+}
+
+func (s *Service) contactStep(ctx context.Context, now time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	if s.foregroundPending() {
 		return false, nil
 	}
-	job, err := s.Store.NextContactJob(ctx)
+	job, err := s.Store.nextContactJob(ctx)
 	if err == nil {
 		if s.foregroundPending() {
 			return false, nil

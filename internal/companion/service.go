@@ -153,6 +153,7 @@ func (s *Service) runBot(ctx context.Context, role RuntimeRole) error {
 	}()
 	offset, _ := strconv.ParseInt(s.Store.Meta(ctx, "telegram_offset"), 10, 64)
 	slog.Info("bot started", "username", me.Username, "version", Version, "reactions_enabled", s.Config.AllowReactions)
+	var pollDelay time.Duration
 	for ctx.Err() == nil {
 		var updates []Update
 		err := s.TG.Call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 30, "allowed_updates": []string{"message", "callback_query", "my_chat_member", "business_connection", "business_message", "edited_business_message", "deleted_business_messages"}}, &updates)
@@ -160,12 +161,19 @@ func (s *Service) runBot(ctx context.Context, role RuntimeRole) error {
 			if ctx.Err() != nil {
 				break
 			}
-			slog.Warn("Telegram polling unavailable", "kind", safeError(err))
-			if !sleep(ctx, 5*time.Second) {
+			var telegramErr *TelegramError
+			wait := 0
+			if errors.As(err, &telegramErr) {
+				wait = telegramErr.RetryAfter
+			}
+			var delay time.Duration
+			pollDelay, delay = nextTelegramPollDelay(pollDelay, wait)
+			if !sleep(ctx, delay) {
 				break
 			}
 			continue
 		}
+		pollDelay = 0
 		for _, u := range updates {
 			// Commit contact receipts before acknowledging the Telegram offset.
 			// Serial ingestion also preserves connection/revocation ordering.
@@ -207,6 +215,11 @@ func (s *Service) runBot(ctx context.Context, role RuntimeRole) error {
 		}
 	}
 	return nil
+}
+
+func nextTelegramPollDelay(previous time.Duration, retryAfter int) (backoff, delay time.Duration) {
+	backoff = min(time.Minute, max(5*time.Second, 2*previous))
+	return backoff, max(backoff, time.Duration(min(int64(retryAfter), int64((1<<63-1)/time.Second)))*time.Second)
 }
 
 func safeError(err error) string {

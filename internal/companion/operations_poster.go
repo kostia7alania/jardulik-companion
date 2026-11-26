@@ -100,10 +100,12 @@ func (s *Service) RunOperations(ctx context.Context) {
 			}
 			lastCollect = now
 		}
-		_, err = s.deliverOperations(ctx)
+		handled, err := s.deliverOperations(ctx)
 		delay := time.Second
 		if err != nil {
-			_ = s.Store.SetMeta(ctx, "operations_last_error", archiveErrorCode(err))
+			if !handled {
+				_ = s.Store.SetMeta(ctx, "operations_last_error", archiveErrorCode(err))
+			}
 			delay = 5 * time.Second
 		}
 		if !sleep(ctx, delay) {
@@ -396,6 +398,7 @@ func (s *Service) deliverOperations(ctx context.Context) (bool, error) {
 	var last error
 	var receipt []byte
 	var thread, message int64
+	delivery := context.WithValue(send, operationsDeliveryContextKey{}, true)
 	err = a.groupCall(send, func() error {
 		if err := s.markOperationsSending(send, op); err != nil {
 			return err
@@ -405,7 +408,7 @@ func (s *Service) deliverOperations(ctx context.Context) (bool, error) {
 			var result struct {
 				Thread int64 `json:"message_thread_id"`
 			}
-			last = a.TG.Call(send, "createForumTopic", map[string]any{"chat_id": op.Chat, "name": operationsTitle}, &result)
+			last = a.TG.Call(delivery, "createForumTopic", map[string]any{"chat_id": op.Chat, "name": operationsTitle}, &result)
 			if last == nil {
 				thread = result.Thread
 				receipt, _ = json.Marshal(result)
@@ -414,7 +417,7 @@ func (s *Service) deliverOperations(ctx context.Context) (bool, error) {
 		}
 		if op.Kind == "pin" {
 			var pinned bool
-			last = a.TG.Call(send, "pinChatMessage", map[string]any{"chat_id": op.Chat, "message_id": op.Message, "disable_notification": true}, &pinned)
+			last = a.TG.Call(delivery, "pinChatMessage", map[string]any{"chat_id": op.Chat, "message_id": op.Message, "disable_notification": true}, &pinned)
 			if last == nil && !pinned {
 				return errOperationsReceipt
 			}
@@ -422,9 +425,9 @@ func (s *Service) deliverOperations(ctx context.Context) (bool, error) {
 		}
 		var result SentMessage
 		if op.Message == 0 {
-			result, last = a.TG.SendText(send, op.Chat, op.Thread, op.Text, nil, entities)
+			result, last = a.TG.SendText(delivery, op.Chat, op.Thread, op.Text, nil, entities)
 		} else {
-			last = a.TG.Call(send, "editMessageText", map[string]any{"chat_id": op.Chat, "message_id": op.Message, "text": op.Text, "entities": entities, "link_preview_options": map[string]bool{"is_disabled": true}}, &result)
+			last = a.TG.Call(delivery, "editMessageText", map[string]any{"chat_id": op.Chat, "message_id": op.Message, "text": op.Text, "entities": entities, "link_preview_options": map[string]bool{"is_disabled": true}}, &result)
 			var te *TelegramError
 			if errors.As(last, &te) && te.Code == 400 && strings.Contains(strings.ToLower(te.Description), "message is not modified") {
 				message = op.Message

@@ -139,7 +139,7 @@ func (s *Service) runBackground(ctx context.Context, role RuntimeRole, botReady 
 		}
 		start("crawler", s.Crawler.Run, true)
 		startAfterBot("autoliker", s.Autoliker.Run, true)
-		startAfterBot("contacts", s.runContacts, true)
+		startAfterBot("contacts", s.runContacts, false)
 		if s.Config.RelationNoticesEnabled && s.Config.OwnerID > 0 {
 			startAfterBot("relation-notice-poll", s.RunRelationNoticePoll, true)
 		}
