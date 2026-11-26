@@ -221,8 +221,9 @@ func (s *Service) startSyncCycle(ctx context.Context, owner int64, now time.Time
 			if err != nil {
 				return false, err
 			}
-			if syncBroadRun(job, ss) && job.RunID == previous.SearchRunID && job.State == "stopped" && job.Reason == "disk_reserve" {
-				resumed, err := s.resumeStoppedCrawl(ctx, owner, previous.ID, job.RunID, 0)
+			if syncBroadRun(job, ss) && job.RunID == previous.SearchRunID && job.State == "stopped" &&
+				(job.Reason == "disk_reserve" || job.Reason == "request_failed" && job.Mode == 3) {
+				resumed, err := s.resumeStoppedCrawl(ctx, owner, previous.ID, job.RunID, job.Reason, 0)
 				return resumed != nil, err
 			}
 		}

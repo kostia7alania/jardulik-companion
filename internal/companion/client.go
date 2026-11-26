@@ -368,6 +368,9 @@ func (c *Client) token(ctx context.Context, owner int64, after401 string, genera
 	defer fileLock.Close()
 	s, err := c.Store.Session(ctx, owner)
 	if err != nil {
+		if retryableCrawlPersistence(err) {
+			return s, err
+		}
 		return s, errors.New("сначала подключи свой Jardulik через /connect")
 	}
 	if s.State != "connected" {
@@ -452,6 +455,9 @@ func (c *Client) meForSession(ctx context.Context, owner int64, s Session) (Prof
 	mu.Lock()
 	defer mu.Unlock()
 	current, e := c.Store.Session(ctx, owner)
+	if retryableCrawlPersistence(e) {
+		return nil, e
+	}
 	if e != nil || current.Generation != s.Generation || current.UserID != s.UserID {
 		return nil, errors.New("сессия изменилась; старый ответ отменён")
 	}

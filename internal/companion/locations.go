@@ -99,10 +99,13 @@ func decodeLocations(raw []byte) (LocationPage, error) {
 
 func (c *Client) crawlPremium(ctx context.Context, owner int64, expected Session) error {
 	current, err := c.Store.Session(ctx, owner)
+	if retryableCrawlPersistence(err) {
+		return err
+	}
 	if err != nil || current.State != "connected" || current.Generation != expected.Generation || current.UserID != expected.UserID {
 		return errors.New("сессия изменилась; обход остановлен")
 	}
-	account, err := c.Me(ctx, owner)
+	account, err := c.meForSession(ctx, owner, current)
 	if err != nil {
 		return err
 	}
@@ -122,6 +125,9 @@ func (c *Client) crawlPremium(ctx context.Context, owner int64, expected Session
 		return errors.New("аккаунт на паузе; обход остановлен")
 	}
 	current, err = c.Store.Session(ctx, owner)
+	if retryableCrawlPersistence(err) {
+		return err
+	}
 	if err != nil || current.State != "connected" || current.Generation != expected.Generation || current.UserID != expected.UserID {
 		return errors.New("сессия изменилась; обход остановлен")
 	}
@@ -147,6 +153,9 @@ func (c *Client) LocationsFrozen(ctx context.Context, owner int64, expected Sess
 		return LocationPage{}, err
 	}
 	current, err := c.Store.Session(ctx, owner)
+	if retryableCrawlPersistence(err) {
+		return LocationPage{}, err
+	}
 	if err != nil || current.State != "connected" || current.Generation != expected.Generation || current.UserID != expected.UserID {
 		return LocationPage{}, errors.New("сессия изменилась; старый каталог отменён")
 	}
@@ -164,6 +173,9 @@ func (c *Client) FullProfileFrozen(ctx context.Context, owner int64, expected Se
 func (c *Client) fullProfileFrozenObserved(ctx context.Context, owner int64, expected Session, id int64) (Profile, time.Time, error) {
 	var observed time.Time
 	if err := c.Store.KnownProfile(ctx, owner, id); err != nil {
+		if retryableCrawlPersistence(err) {
+			return nil, observed, err
+		}
 		return nil, observed, errors.New("анкета недоступна этому аккаунту")
 	}
 	if err := c.crawlPremium(ctx, owner, expected); err != nil {

@@ -98,6 +98,9 @@ func (d *debugHTTP) finish(ctx context.Context, id int64, state string, status i
 
 func (c *Client) debugBinding(ctx context.Context, owner int64, ss Session) error {
 	current, e := c.Store.Session(ctx, owner)
+	if retryableCrawlPersistence(e) {
+		return errors.Join(ErrReactionSessionChanged, e)
+	}
 	if e != nil || current.State != "connected" || current.Generation != ss.Generation || current.UserID != ss.UserID || c.Store.Paused(ctx, owner) {
 		return ErrReactionSessionChanged
 	}

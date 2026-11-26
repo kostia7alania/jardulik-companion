@@ -456,6 +456,9 @@ func (c *FeedCrawler) invalid(ctx context.Context, j *CrawlJob) (string, error) 
 	}
 	session, err := c.Service.Store.Session(ctx, j.Owner)
 	if err != nil {
+		if retryableCrawlPersistence(err) {
+			return "", err
+		}
 		return "disconnected", nil
 	}
 	if session.State != "connected" {
@@ -799,6 +802,9 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if requestErr != nil && !(j.Mode == 3 && errors.Is(requestErr, ErrProfileUnavailable)) {
+		if retryableCrawlPersistence(requestErr) {
+			return true, c.checkpointFailed(ctx, j, target, "source_read", requestErr)
+		}
 		if upstream, retryable := crawlRetryableGET(requestErr); retryable {
 			if retryErr := c.retryGET(ctx, j, target, upstream); retryErr != nil {
 				if ctx.Err() != nil {
@@ -811,6 +817,8 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 			}
 			return true, nil
 		}
+		slog.WarnContext(ctx, "feed crawl source read stopped", "kind", crawlErrorReason(requestErr),
+			"error_type", fmt.Sprintf("%T", requestErr), "mode", j.Mode, "page", j.Page, "target", target)
 		return true, c.stop(ctx, j, crawlErrorReason(requestErr))
 	}
 	if err := s.Media.CheckDisk(); err != nil {

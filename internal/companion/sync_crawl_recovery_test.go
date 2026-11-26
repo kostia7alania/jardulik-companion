@@ -55,6 +55,41 @@ func TestResumeStoppedCrawlKeepsHydrationAndPacing(t *testing.T) {
 	}
 }
 
+func TestSyncCrawlReplaysSavedHydrationOnlyOnce(t *testing.T) {
+	s, now := syncFixture(t)
+	ctx := context.Background()
+	if started, err := s.startSyncCycle(ctx, 1, *now); err != nil || !started {
+		t.Fatalf("start=%v err=%v", started, err)
+	}
+	cycle := syncStatus(t, s)
+	syncAuthRecoveryExec(t, s, "UPDATE feed_crawls SET mode=2 WHERE owner_id=1")
+	job, err := s.Store.CrawlStatus(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := decodeLocations([]byte(locationBody(1, 11)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Store.saveCrawlLocations(ctx, job, page, *now); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		syncAuthRecoveryExec(t, s, "UPDATE feed_crawls SET state='stopped',reason='request_failed',mode=3,page=58,hydrated=57 WHERE owner_id=1")
+		if _, err := s.SyncCycleStep(ctx); err != nil || syncStatus(t, s).Stage != "blocked" {
+			t.Fatalf("stop was not recorded: %v", err)
+		}
+		worked, err := s.SyncCycleStep(ctx)
+		if err != nil || worked != (attempt == 0) {
+			t.Fatalf("replay %d: worked=%v err=%v", attempt, worked, err)
+		}
+		got := crawlJob(t, s.Crawler)
+		if got.RunID != cycle.SearchRunID || got.Hydrated != 57 || got.Page != 58 || got.active() != (attempt == 0) {
+			t.Fatalf("checkpoint changed: %+v", got)
+		}
+	}
+}
+
 func TestSyncCrawlResumesSameCheckpointAfterFreeSpaceReturns(t *testing.T) {
 	s, now := syncFixture(t)
 	ctx := context.Background()

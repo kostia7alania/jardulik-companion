@@ -19,13 +19,11 @@ func (s *Service) ResumeStoppedCrawl(ctx context.Context, owner int64, cycleID, 
 	if err := s.Store.InitSyncCycles(ctx); err != nil {
 		return nil, err
 	}
-	return s.resumeStoppedCrawl(ctx, owner, cycleID, runID, eventID)
+	return s.resumeStoppedCrawl(ctx, owner, cycleID, runID, "request_failed", eventID)
 }
 
-func (s *Service) resumeStoppedCrawl(ctx context.Context, owner int64, cycleID, runID string, eventID int64) (*SyncCycle, error) {
-	reason := "request_failed"
+func (s *Service) resumeStoppedCrawl(ctx context.Context, owner int64, cycleID, runID, reason string, eventID int64) (*SyncCycle, error) {
 	if eventID == 0 {
-		reason = "disk_reserve"
 		if err := s.Media.CheckDisk(); err != nil {
 			return nil, nil
 		}
@@ -70,8 +68,18 @@ func (s *Service) resumeStoppedCrawl(ctx context.Context, owner int64, cycleID, 
 		if err = verifyLegacyCrawlRead(ctx, tx, owner, eventID, job); err != nil {
 			return nil, err
 		}
-	} else {
+	} else if reason == "disk_reserve" {
 		receiptKey = fmt.Sprintf("sync_crawl_disk_resume:%s:%d", cycleID, job.UpdatedAt)
+	} else {
+		// A saved catalog target proves this checkpoint only reads profile data.
+		var canReplay bool
+		if err = tx.QueryRowContext(ctx, `SELECT ?=3
+ AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?)
+ AND EXISTS(SELECT 1 FROM crawl_location_results r JOIN location_batches b ON b.id=r.first_batch_id AND b.owner_id=r.owner_id AND b.run_id=r.run_id
+ WHERE r.owner_id=? AND r.run_id=? AND r.state='pending' AND b.upstream_id=? AND b.generation=?)`,
+			job.Mode, receiptKey, owner, runID, job.UserID, job.Generation).Scan(&canReplay); err != nil || !canReplay {
+			return nil, err
+		}
 	}
 	log, err := json.Marshal(map[string]any{"event_id": eventID, "reason": reason, "mode": job.Mode, "page": job.Page, "stopped_at_ms": job.UpdatedAt, "resumed_at_ms": now})
 	if err != nil {

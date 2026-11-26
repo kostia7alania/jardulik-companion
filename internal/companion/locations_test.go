@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -724,6 +725,50 @@ func retryPhaseFixture(t *testing.T, phase int) (*FeedCrawler, *time.Time, *loca
 		}
 	}
 	return c, now, source, path
+}
+
+func TestCrawlHydrationRetriesLocalSQLiteBusy(t *testing.T) {
+	c, now, source, _ := retryPhaseFixture(t, 3)
+	ctx := context.Background()
+	s := c.Service.Store
+	if _, err := s.DB.Exec("PRAGMA busy_timeout=10"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", filepath.Join(s.cfg.DataDir, "jardulik.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	var writer *sql.Tx
+	source.before = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/user/getMe" {
+			writer, err = other.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Exec("UPDATE meta SET value=value WHERE key='feed_crawl_next'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	}
+	before := crawlJob(t, c)
+	worked, stepErr := c.Step(ctx)
+	if writer == nil {
+		t.Fatal("fixture did not acquire the second SQLite writer")
+	}
+	if err = writer.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	job := crawlJob(t, c)
+	if !worked || !retryableCrawlPersistence(stepErr) || !job.active() || job.RunID != before.RunID || job.Page != before.Page || len(source.targets) != 0 {
+		t.Fatalf("SQLite busy lost the cursor: job=%+v worked=%v err=%v", job, worked, stepErr)
+	}
+	source.before = nil
+	*now = time.UnixMilli(job.NextRequest).Add(time.Second)
+	if worked, err = c.Step(ctx); !worked || err != nil || len(source.targets) != 1 || source.targets[0] != 11 {
+		t.Fatalf("hydration did not resume: worked=%v targets=%v err=%v", worked, source.targets, err)
+	}
 }
 
 func TestCrawlTransientGETRetryRestartsSameFrontierAndSuccessClearsBudget(t *testing.T) {
