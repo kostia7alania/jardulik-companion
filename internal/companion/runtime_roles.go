@@ -82,16 +82,22 @@ func (s *Service) runBackground(ctx context.Context, role RuntimeRole, botReady 
 			defer background.Done()
 			defer func() {
 				if cause := recover(); cause != nil {
-					slog.Error("background worker panicked", "component", name, "kind", fmt.Sprintf("%T", cause))
+					slog.Error("background worker panicked", "component", name, "kind", "panic", "error_type", fmt.Sprintf("%T", cause), "origin", workerPanicOrigin())
 					panic(cause)
 				}
 			}()
 			for ctx.Err() == nil {
 				run(ctx)
-				if ctx.Err() != nil || !restart {
+				if ctx.Err() != nil {
 					return
 				}
-				slog.Warn("background worker stopped; retry scheduled", "component", name)
+				if !restart {
+					if name == "contacts" {
+						slog.Error("background worker returned while runtime is active", "component", name, "kind", "unexpected_worker_return")
+					}
+					return
+				}
+				slog.Warn("background worker stopped; retry scheduled", "component", name, "kind", "unexpected_worker_return", "retry_after", 10)
 				if !sleep(ctx, 10*time.Second) {
 					return
 				}

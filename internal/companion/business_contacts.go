@@ -97,10 +97,10 @@ func (s *Store) businessSession(ctx context.Context, tx *sql.Tx, owner int64) (S
 	}
 	raw, err := unseal(s.cfg.SessionKey, encrypted, sessionPurpose(owner))
 	if err != nil {
-		return session, errors.New("business contact session decryption failed")
+		return session, errBusinessSessionDecrypt
 	}
 	if err = json.Unmarshal(raw, &session); err != nil || session.UserID != upstream {
-		return session, errors.New("invalid business contact session binding")
+		return session, errBusinessSessionBinding
 	}
 	session.State = state
 	return session, nil

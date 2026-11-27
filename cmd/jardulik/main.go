@@ -17,7 +17,7 @@ import (
 	"github.com/kostia7alania/jardulik-companion/internal/companion"
 )
 
-func run() error {
+func run() (failure error) {
 	command := "serve"
 	if len(os.Args) > 1 {
 		command = os.Args[1]
@@ -47,12 +47,20 @@ func run() error {
 		}
 		return companion.RestoreArchive(os.Args[2], os.Args[3], key)
 	}
+	roles := map[string]companion.RuntimeRole{"serve": companion.RuntimeAll, "serve-bot-parser": companion.RuntimeBotParser, "serve-poster": companion.RuntimePoster, "serve-compatibility": companion.RuntimeCompatibility, "serve-miniapp": companion.RuntimeMiniApp}
+	role, serving := roles[command]
+	stage := "load_config"
+	defer func() {
+		if serving && failure != nil {
+			companion.LogRuntimeFailure(role, stage, failure)
+			failure = errRuntimeFailureLogged
+		}
+	}()
 	c, err := companion.LoadConfig()
 	if err != nil {
 		return err
 	}
-	roles := map[string]companion.RuntimeRole{"serve": companion.RuntimeAll, "serve-bot-parser": companion.RuntimeBotParser, "serve-poster": companion.RuntimePoster, "serve-compatibility": companion.RuntimeCompatibility, "serve-miniapp": companion.RuntimeMiniApp}
-	if role, serving := roles[command]; serving {
+	if serving {
 		if logErr := companion.InstallOperationsLogger(c, role); logErr != nil {
 			slog.Warn("operations log unavailable", "kind", fmt.Sprintf("%T", logErr))
 		}
@@ -84,6 +92,7 @@ func run() error {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return err
 	}
+	stage = "open_store"
 	s, err := companion.NewService(c)
 	if err != nil {
 		return err
@@ -91,6 +100,19 @@ func run() error {
 	defer s.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if serving {
+		logged := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(logged)
+			slog.Info("runtime shutdown requested", "component", string(role), "kind", context.Cause(ctx).Error(), "pid", os.Getpid())
+		})
+		defer func() {
+			if !stop() {
+				<-logged
+			}
+		}()
+	}
+	stage = "validate_tenant"
 	owner := c.OwnerID
 	if v := os.Getenv("TENANT_ID"); v != "" {
 		owner, err = strconv.ParseInt(v, 10, 64)
@@ -98,6 +120,7 @@ func run() error {
 			return errors.New("invalid TENANT_ID")
 		}
 	}
+	stage = "serve"
 	switch command {
 	case "serve":
 		return s.Run(ctx)
@@ -377,10 +400,15 @@ func run() error {
 		return errors.New("commands: serve, serve-web, serve-bot-parser, serve-poster, serve-compatibility, serve-miniapp, miniapp-test-card, sync-status, sync-recover-auth, sync-resume-crawl, operations-status, compatibility-status, reaction-message-status, reaction-message-set (JSON on stdin), reaction-draft-import, reaction-draft-status, reaction-hold-resolve, connect (URL on stdin), account, fetch, import-analysis, crawl-request, crawl-status, status, backup, backup-daily, backup-send-once, backup-full, backup-prune, restore, restore-telegram, restore-media, repair-posts, repair-zips, reconcile-albums, refresh-captions, refresh-profile-caption, refresh-archive-viewer-control, version")
 	}
 }
+
+var errRuntimeFailureLogged = errors.New("runtime failure already reported")
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if err := run(); err != nil {
-		slog.Error("command failed", "error", err)
+		if !errors.Is(err, errRuntimeFailureLogged) {
+			slog.Error("command failed", "error", err)
+		}
 		os.Exit(1)
 	}
 }

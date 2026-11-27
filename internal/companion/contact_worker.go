@@ -226,16 +226,7 @@ func (s *Service) runContacts(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			reason := safeError(err)
-			if errors.Is(err, context.DeadlineExceeded) {
-				reason = "context_deadline"
-			}
-			attrs := []any{"stage", stage, "kind", reason}
-			var code interface{ Code() int }
-			if errors.As(err, &code) {
-				attrs = append(attrs, "sqlite_code", code.Code())
-			}
-			slog.Warn("contact worker retry scheduled", attrs...)
+			logWorkerFailure(ctx, slog.LevelWarn, "contact worker retry scheduled", "contacts", stage, err)
 			ready = false
 			delay = 10 * time.Second
 		} else if worked {
@@ -258,7 +249,13 @@ func (s *Service) ContactStep(ctx context.Context, now time.Time) (bool, error) 
 	return s.contactStep(ctx, now)
 }
 
-func (s *Service) contactStep(ctx context.Context, now time.Time) (bool, error) {
+func (s *Service) contactStep(ctx context.Context, now time.Time) (worked bool, failure error) {
+	stage := "read_contact_queue"
+	defer func() {
+		if failure != nil {
+			failure = &workerStageError{stage: stage, cause: failure}
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -270,6 +267,7 @@ func (s *Service) contactStep(ctx context.Context, now time.Time) (bool, error) 
 		if s.foregroundPending() {
 			return false, nil
 		}
+		stage = "request_contact_card"
 		err = s.Client.RequestContact(ctx, job)
 		if errors.Is(err, ErrContactPersistence) {
 			return true, err
@@ -279,6 +277,7 @@ func (s *Service) contactStep(ctx context.Context, now time.Time) (bool, error) 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, contactPersistence(err)
 	}
+	stage = "select_due_mutual_scan"
 	syncJob, err := s.Store.nextContactSync(ctx, now)
 	if err != nil || syncJob == nil {
 		return false, contactPersistence(err)
@@ -286,12 +285,14 @@ func (s *Service) contactStep(ctx context.Context, now time.Time) (bool, error) 
 	finish := func(page int, next time.Time, reason string) error {
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+		stage = "save_mutual_scan_cursor"
 		return contactPersistence(s.Store.finishContactSync(writeCtx, *syncJob, page, next, reason, now))
 	}
 	if s.foregroundPending() {
 		return false, nil
 	}
 	if syncJob.page == 1 {
+		stage = "check_contact_account"
 		account, err := s.Client.ContactAccount(ctx, syncJob.owner, syncJob.session)
 		if err != nil {
 			if errors.Is(err, ErrContactPersistence) {
@@ -312,6 +313,7 @@ func (s *Service) contactStep(ctx context.Context, now time.Time) (bool, error) 
 		if s.foregroundPending() {
 			return true, nil
 		}
+		stage = "recheck_contact_session_binding"
 		fresh, err := s.Store.pinContactSync(ctx, syncJob.owner, syncJob.session, now)
 		if err != nil {
 			return true, contactPersistence(err)
@@ -320,6 +322,7 @@ func (s *Service) contactStep(ctx context.Context, now time.Time) (bool, error) 
 			return true, nil
 		}
 	}
+	stage = "fetch_or_save_mutual_page"
 	page, err := s.Client.ReactUsersFrozen(ctx, syncJob.owner, syncJob.session, true, syncJob.page)
 	if err != nil {
 		if errors.Is(err, ErrContactPersistence) || contactSQLError(err) {
