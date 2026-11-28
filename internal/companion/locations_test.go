@@ -1121,13 +1121,13 @@ func TestCrawlRetryLifecycleRaceDoesNotStopPeerOwner(t *testing.T) {
 		}
 		return true
 	}
-	// The first no-op is post-HTTP invalid(); the second is retryGET's writer lock.
+	// The first reservation after HTTP is retryGET's writer lock.
 	_, err := c.Service.Store.DB.Exec(`INSERT INTO meta(key,value)VALUES('fixture_pause_counter','0');
  CREATE TRIGGER pause_at_retry BEFORE UPDATE ON meta
  WHEN NEW.key='feed_crawl_next' AND NEW.value=OLD.value AND EXISTS(SELECT 1 FROM feed_crawls WHERE owner_id=1 AND state='running')
  BEGIN
  UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='fixture_pause_counter';
- UPDATE users SET paused=1 WHERE id=1 AND (SELECT CAST(value AS INTEGER) FROM meta WHERE key='fixture_pause_counter')=2;
+ UPDATE users SET paused=1 WHERE id=1 AND (SELECT CAST(value AS INTEGER) FROM meta WHERE key='fixture_pause_counter')=1;
  END;`)
 	if err != nil {
 		t.Fatal(err)

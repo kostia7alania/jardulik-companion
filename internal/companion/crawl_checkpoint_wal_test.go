@@ -151,3 +151,48 @@ func TestCrawlTransientCheckpointFailureCanResumeSameJob(t *testing.T) {
 		t.Fatalf("same cursor did not resume: %+v, calls=%v", got, *calls)
 	}
 }
+
+func TestCrawlIdleStepDoesNotRequestSQLiteWriter(t *testing.T) {
+	c, now, calls, _ := crawlFixture(t, func(int, int) ([]Profile, int) { return crawlProfiles(11), 200 })
+	ctx := context.Background()
+	j, err := c.Request(ctx, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := c.Service.Store
+	if _, err = store.DB.Exec("PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", filepath.Join(c.Service.Config.DataDir, "jardulik.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := other.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("INSERT INTO meta(key,value) VALUES('test_crawl_writer','held')"); err != nil {
+		t.Fatal(err)
+	}
+	due := *now
+	*now = now.Add(-crawlGap)
+	if did, err := c.Step(ctx); did || err != nil || len(*calls) != 0 {
+		t.Fatalf("idle step contended for writer: did=%v err=%v calls=%v", did, err, *calls)
+	}
+	*now = due
+	_, err = c.Step(ctx)
+	var at *workerStageError
+	if checkpointSQLiteCode(err) != 5 || !errors.As(err, &at) || at.stage != "reserve_crawl_request" || len(*calls) != 0 {
+		t.Fatalf("due step failed outside its reservation: err=%v calls=%v", err, *calls)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	crawlStep(t, c, now)
+	got := crawlJob(t, c)
+	if got.RunID != j.RunID || got.Page != 2 || len(*calls) != 1 {
+		t.Fatalf("retry did not resume same page: %+v calls=%v", got, *calls)
+	}
+}

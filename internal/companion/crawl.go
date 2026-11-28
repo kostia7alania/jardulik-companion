@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -98,6 +99,11 @@ func (s *Store) CrawlStatus(ctx context.Context, owner int64) (*CrawlJob, error)
 	if err = s.migrateCrawl(ctx); err != nil {
 		return nil, err
 	}
+	return s.readCrawl(ctx, owner)
+}
+
+// The worker calls this after initialization, without acquiring the WAL writer.
+func (s *Store) readCrawl(ctx context.Context, owner int64) (*CrawlJob, error) {
 	j, err := scanCrawl(s.DB.QueryRowContext(ctx, "SELECT "+crawlColumns+" FROM feed_crawls WHERE owner_id=?", owner))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -117,6 +123,7 @@ func (s *Store) StopCrawl(ctx context.Context, owner int64, reason string) error
 type FeedCrawler struct {
 	Service        *Service
 	mu             sync.Mutex
+	initialized    atomic.Bool
 	now            func() time.Time
 	watchScanAfter time.Time
 }
@@ -166,11 +173,14 @@ func (s *Store) migrateCrawl(ctx context.Context) error {
 }
 
 func (c *FeedCrawler) init(ctx context.Context) error {
-	_, err := c.Service.Store.DB.ExecContext(ctx, filterSchema+crawlSchema+locationSchema+crawlPresenceSchema)
-	if err != nil {
+	if _, err := c.Service.Store.DB.ExecContext(ctx, filterSchema+crawlSchema+locationSchema+crawlPresenceSchema); err != nil {
 		return err
 	}
-	return c.Service.Store.migrateCrawl(ctx)
+	if err := c.Service.Store.migrateCrawl(ctx); err != nil {
+		return err
+	}
+	c.initialized.Store(true)
+	return nil
 }
 
 func crawlSession(ctx context.Context, tx *sql.Tx, store *Store, owner int64) (Session, error) {
@@ -366,7 +376,7 @@ func (c *FeedCrawler) Run(ctx context.Context) {
 		} else {
 			_, err = c.ScheduleDaily(ctx)
 			if err == nil {
-				stage = "step"
+				stage = "crawl_step"
 				worked, err = c.Step(ctx)
 			}
 		}
@@ -374,17 +384,11 @@ func (c *FeedCrawler) Run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			code := 0
-			var coded interface{ Code() int }
-			if errors.As(err, &coded) {
-				code = coded.Code()
-			}
 			message := "feed crawl worker deferred"
 			if errors.As(err, &pendingStop) {
 				message = "feed crawl stop deferred"
 			}
-			slog.Warn(message, "kind", safeError(err), "stage", stage,
-				"sqlite_code", code, "error_type", fmt.Sprintf("%T", err))
+			logWorkerFailure(ctx, slog.LevelWarn, message, "feed-crawl", stage, err)
 			delay = 5 * time.Second
 		}
 		if worked {
@@ -447,7 +451,7 @@ func (c *FeedCrawler) stop(ctx context.Context, j *CrawlJob, reason string) erro
 }
 
 func (c *FeedCrawler) invalid(ctx context.Context, j *CrawlJob) (string, error) {
-	current, err := c.Service.Store.CrawlStatus(ctx, j.Owner)
+	current, err := c.Service.Store.readCrawl(ctx, j.Owner)
 	if err != nil {
 		return "", err
 	}
@@ -639,7 +643,14 @@ func (c *FeedCrawler) retryGET(ctx context.Context, j *CrawlJob, target int64, u
 }
 
 // Step handles at most one source page or catalog-proven full profile across all owners.
-func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
+func (c *FeedCrawler) Step(ctx context.Context) (worked bool, failure error) {
+	stage := "initialize_crawl"
+	defer func() {
+		var at *workerStageError
+		if failure != nil && !errors.As(failure, &at) {
+			failure = &workerStageError{stage: stage, cause: failure}
+		}
+	}()
 	if c.Service.foregroundPending() {
 		return false, nil
 	}
@@ -648,18 +659,22 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if err := c.init(ctx); err != nil {
-		return false, err
+	if !c.initialized.Load() {
+		if err := c.init(ctx); err != nil {
+			return false, err
+		}
 	}
 	now := c.now().UnixMilli()
 	s := c.Service
 	var budget int64
+	stage = "read_crawl_request_budget"
 	if err := s.Store.DB.QueryRowContext(ctx, "SELECT CAST(value AS INTEGER) FROM meta WHERE key='feed_crawl_next'").Scan(&budget); err != nil {
 		return false, err
 	}
 	if budget > now {
 		return false, nil
 	}
+	stage = "select_due_crawl"
 	j, err := scanCrawl(s.Store.DB.QueryRowContext(ctx, "SELECT "+crawlColumns+" FROM feed_crawls WHERE state IN ('queued','running') AND next_request<=? ORDER BY next_request,owner_id LIMIT 1", now))
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -675,12 +690,14 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 	if s.foregroundPending() {
 		return false, nil
 	}
+	stage = "check_crawl_binding"
 	if reason, e := c.invalid(ctx, j); e != nil {
 		return true, e
 	} else if reason != "" {
 		return true, c.stop(ctx, j, reason)
 	}
 	if j.Unfiltered && (j.Filters.AgeMin != broadCrawlAgeMin || j.Filters.AgeMax != broadCrawlAgeMax) {
+		stage = "replace_crawl_cursor"
 		_, err = c.requestRunLocked(ctx, j.Owner, j.IncludeOthers, j.IncludeLocations, j)
 		var lifecycle *crawlLifecycleError
 		if errors.As(err, &lifecycle) {
@@ -699,11 +716,13 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 	}
 	var target int64
 	if j.Mode == 3 {
+		stage = "select_catalog_target"
 		target, err = s.Store.nextCrawlLocation(ctx, j)
 		if errors.Is(err, sql.ErrNoRows) {
 			sessionMu := s.Client.lock(j.Owner)
 			sessionMu.Lock()
 			defer sessionMu.Unlock()
+			stage = "recheck_crawl_binding"
 			if reason, guardErr := c.invalid(ctx, j); guardErr != nil {
 				return true, guardErr
 			} else if reason != "" {
@@ -722,6 +741,7 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 		}
 	}
 	// Reserve a durable gap before HTTP, then extend it from completion in defer.
+	stage = "reserve_crawl_request"
 	tx, err := s.Store.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -790,6 +810,7 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 	sessionMu := s.Client.lock(j.Owner)
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
+	stage = "check_crawl_binding"
 	if reason, e := c.invalid(ctx, j); e != nil {
 		return true, e
 	} else if reason != "" {
@@ -825,6 +846,7 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 		return true, c.stop(ctx, j, "disk_reserve")
 	}
 	if j.Mode == 2 {
+		stage = "save_catalog_page"
 		if err = s.Store.saveCrawlLocations(ctx, j, locations, c.now()); err != nil {
 			if ctx.Err() != nil {
 				return true, ctx.Err()
@@ -859,6 +881,7 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 	if j.Mode == 3 {
 		source = "GET /user/getUser (crawl catalog)"
 	}
+	stage = "save_crawl_profiles"
 	if _, err = s.Store.ArchiveViewed(ctx, j.Owner, profiles, source); err != nil {
 		if ctx.Err() != nil {
 			return true, ctx.Err()
@@ -895,6 +918,9 @@ func (c *FeedCrawler) Step(ctx context.Context) (bool, error) {
 
 // Keep a terminal job failure observable without stopping the other crawl jobs.
 func (c *FeedCrawler) checkpointFailed(ctx context.Context, j *CrawlJob, target int64, stage string, cause error) error {
+	if retryableCrawlPersistence(cause) {
+		return &workerStageError{stage: stage, cause: cause}
+	}
 	code := 0
 	var coded interface{ Code() int }
 	if errors.As(cause, &coded) {
@@ -903,9 +929,6 @@ func (c *FeedCrawler) checkpointFailed(ctx context.Context, j *CrawlJob, target 
 	slog.Warn("feed crawl checkpoint failed", "kind", safeError(cause), "sqlite_code", code,
 		"error_type", fmt.Sprintf("%T", cause), "owner", j.Owner, "run_id", j.RunID,
 		"mode", j.Mode, "page", j.Page, "target", target, "stage", stage)
-	if retryableCrawlPersistence(cause) {
-		return cause
-	}
 	if err := c.stop(ctx, j, "checkpoint_failed"); err != nil {
 		return errors.Join(cause, err)
 	}
