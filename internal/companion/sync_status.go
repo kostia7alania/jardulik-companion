@@ -7,7 +7,7 @@ import (
 
 // SyncStatus is local-only; it does not refresh an account or start a cycle.
 func (s *Service) SyncStatus(ctx context.Context, owner int64) (map[string]any, error) {
-	result := map[string]any{"enabled": s.Config.SyncCycleEnabled}
+	result := map[string]any{"enabled": s.Config.SyncCycleEnabled, "continuous": s.Config.SyncCycleEnabled && s.Config.SyncCycleContinuous}
 	cycle, err := s.Store.SyncCycle(ctx, owner)
 	if err != nil {
 		return nil, err

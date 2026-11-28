@@ -711,3 +711,55 @@ func TestSyncCycleInitialCompletedAdoptionOnlyWhileFresh(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncCycleContinuousStartsAfterCollection(t *testing.T) {
+	for _, stage := range []string{"draining", "publishing", "complete"} {
+		t.Run(stage, func(t *testing.T) {
+			s, now := syncFixture(t)
+			s.Config.SyncCycleContinuous = true
+			ctx := context.Background()
+			if started, err := s.SyncCycleStep(ctx); err != nil || !started {
+				t.Fatalf("first cycle: started=%v err=%v", started, err)
+			}
+			first := syncStatus(t, s)
+			if started, err := s.startSyncCycle(ctx, 1, *now); err != nil || started {
+				t.Fatalf("started during search: started=%v err=%v", started, err)
+			}
+			syncFinishSearch(t, s, first, *now, Profile{"userId": 7, "age": 30})
+			if _, err := s.SyncCycleStep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if started, err := s.startSyncCycle(ctx, 1, *now); err != nil || started {
+				t.Fatalf("started before refresh cutoff: started=%v err=%v", started, err)
+			}
+			if _, err := s.SyncCycleStep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			prior := syncStatus(t, s)
+			if prior.CollectedAt == 0 || prior.Stage != "draining" {
+				t.Fatalf("collection cutoff missing: %+v", prior)
+			}
+			if stage != "draining" {
+				if err := s.Store.syncCycleTransition(ctx, prior, stage, "", *now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unlock, locked, err := s.Store.trySyncPublicationLock()
+			if err != nil || !locked {
+				t.Fatalf("publication lock: locked=%v err=%v", locked, err)
+			}
+			defer unlock()
+			*now = now.Add(time.Second)
+			if started, err := s.SyncCycleStep(ctx); err != nil || !started {
+				t.Fatalf("next cycle: started=%v err=%v", started, err)
+			}
+			next := syncStatus(t, s)
+			if next.ID == prior.ID || next.SearchRunID == prior.SearchRunID || next.Stage != "search" || next.StartedAt >= prior.NextCycle {
+				t.Fatalf("unexpected next collection: %+v", next)
+			}
+			if started, err := s.startSyncCycle(ctx, 1, *now); err != nil || started {
+				t.Fatalf("started overlapping collection: started=%v err=%v", started, err)
+			}
+		})
+	}
+}

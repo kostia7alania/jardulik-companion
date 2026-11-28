@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS sync_refresh_items (
 INSERT OR IGNORE INTO meta(key,value) VALUES('sync_cycle_writer','0');`
 const syncCycleSchema = syncCycleTables + syncCycleActiveIndex
 
-// SyncCycle pins a daily operation to one authenticated source. Milliseconds are UTC.
+// SyncCycle pins a collection to one authenticated source. Milliseconds are UTC.
 type SyncCycle struct {
 	ID                       string `json:"id"`
 	OwnerID                  int64  `json:"owner_id"`
@@ -227,12 +227,13 @@ func (s *Service) startSyncCycle(ctx context.Context, owner int64, now time.Time
 				return resumed != nil, err
 			}
 		}
-		if now.UnixMilli() < previous.NextCycle {
-			return false, nil
-		}
 		collected := previous.CollectedAt > 0 && (previous.Stage == "draining" || previous.Stage == "publishing") &&
 			previous.UserID == ss.UserID && previous.Generation == ss.Generation
-		if previous.Stage != "complete" && !collected {
+		ready := previous.Stage == "complete" || collected
+		if now.UnixMilli() < previous.NextCycle && !(s.Config.SyncCycleContinuous && ready) {
+			return false, nil
+		}
+		if !ready {
 			if previous.Stage != "blocked" || previous.Reason != syncCycleBindingChanged ||
 				previous.UserID != ss.UserID || previous.Generation == ss.Generation {
 				return false, nil
@@ -292,7 +293,9 @@ func (s *Service) startSyncCycle(ctx context.Context, owner int64, now time.Time
 	}
 	var exists bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_cycles WHERE owner_id=?
- AND ((collected_at_ms=0 AND stage NOT IN ('complete','superseded')) OR next_cycle_ms>?))`, owner, now.UnixMilli()).Scan(&exists); err != nil {
+ AND ((collected_at_ms=0 AND stage NOT IN ('complete','superseded')) OR
+ (next_cycle_ms>? AND NOT (? AND (stage IN ('complete','superseded') OR
+ (collected_at_ms>0 AND stage IN ('draining','publishing')))))))`, owner, now.UnixMilli(), s.Config.SyncCycleContinuous).Scan(&exists); err != nil {
 		return false, err
 	}
 	if exists {

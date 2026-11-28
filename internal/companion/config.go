@@ -39,7 +39,7 @@ type Config struct {
 	ArchivePaused                                      bool
 	RelationNoticesEnabled                             bool
 	DailyCrawl                                         bool
-	SyncCycleEnabled                                   bool
+	SyncCycleEnabled, SyncCycleContinuous              bool
 	MinFreeBytes, CollectionMinFreeBytes               uint64
 	InitMaxAge                                         time.Duration
 	WatchInterval, WatchGap                            time.Duration
@@ -68,6 +68,12 @@ func LoadConfig() (Config, error) {
 			return c, errors.New("SYNC_CYCLE_ENABLED must be true or false")
 		}
 		c.SyncCycleEnabled = raw == "true"
+	}
+	if raw := strings.TrimSpace(os.Getenv("SYNC_CYCLE_CONTINUOUS")); raw != "" {
+		if raw != "true" && raw != "false" {
+			return c, errors.New("SYNC_CYCLE_CONTINUOUS must be true or false")
+		}
+		c.SyncCycleContinuous = raw == "true"
 	}
 	c.RelationNoticesEnabled = os.Getenv("RELATION_NOTICES_ENABLED") == "true"
 	c.DebugListen = strings.TrimSpace(os.Getenv("JARDULIK_DEBUG_LISTEN"))
