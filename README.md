@@ -1,40 +1,71 @@
+<div align="center">
+
+<img src="internal/companion/web/icon.svg" width="56" height="56" alt="">
+
 # Jardulik Companion
 
+Независимый Telegram-помощник для Jardulik. Сохраняй анкеты, следи за изменениями и смотри совместимость в одном месте.
+
 [![Go checks](https://github.com/kostia7alania/jardulik-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/kostia7alania/jardulik-companion/actions/workflows/ci.yml)
-[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/kostia7alania/jardulik-companion)](https://github.com/kostia7alania/jardulik-companion/releases/latest)
+[![Последний релиз](https://img.shields.io/github/v/release/kostia7alania/jardulik-companion)](https://github.com/kostia7alania/jardulik-companion/releases/latest)
+[![Лицензия MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Независимый помощник для Jardulik в Telegram. Анкеты, избранное, история и уведомления собраны в одном месте.
+**[📲 Открыть бота](https://t.me/dvachers_jardulik_bot?start=guide_connect) · [🎮 Посмотреть демо](https://kostia7alania.ru/jardulik-companion/#demo) · [🖥️ Установить у себя](docs/installation.md)**
 
-[![Лендинг с интерактивным демо](docs/images/landing-preview.png)](https://kostia7alania.ru/jardulik-companion/)
+<a href="https://kostia7alania.ru/jardulik-companion/#demo"><img src="docs/images/landing-preview.png" width="820" alt="Демо Jardulik Companion с вымышленными анкетами, историей и очередью"></a>
 
-## 🚀 Выбери способ запуска
+</div>
 
-| 📲 Готовый сервис | 🖥️ Свой сервер |
-| --- | --- |
-| **1.** Открой [бота в Telegram](https://t.me/dvachers_jardulik_bot?start=readme) и нажми **Старт** | **1.** Склонируй этот репозиторий |
-| **2.** В личном чате подключи свой аккаунт Jardulik | **2.** Скопируй `.env.example` в `.env.local` и задай токен своего бота и ключи |
-| **3.** Открой меню и выбери, что автоматизировать | **3.** Запусти `docker compose --profile live up --build -d` |
-| [Короткая инструкция пользователя](https://kostia7alania.ru/jardulik-companion/guide.html) | [Чистая установка с Docker или бинарником](docs/installation.md) |
+## ✨ Что внутри
 
-**🎮 Хочешь сначала попробовать?** [Открой демо](https://kostia7alania.ru/jardulik-companion/#demo) или запусти локально `docker compose up --build`. Демо открывается на `http://127.0.0.1:8787`.
+| 📁 Архив | 🧩 Совместимость | 💾 Резервные копии |
+| --- | --- | --- |
+| Анкеты с фото, отдельные треды и история изменений | Результаты расчётов в тредах и каталоги по возрасту и совместимости | Зашифрованный архив с базой и медиа для переноса |
 
-## 📦 Перенос между серверами
+## 🚀 Быстрый старт
+
+### 📲 Готовый сервис
+
+1. [Открой бота](https://t.me/dvachers_jardulik_bot?start=guide_connect) и нажми **Запустить**.
+2. Подключи свой аккаунт Jardulik по [короткой инструкции](https://kostia7alania.ru/jardulik-companion/guide.html).
+3. Открой меню и выбери нужные функции.
+
+### 🖥️ Свой сервер
+
+1. Склонируй репозиторий и скопируй `.env.example` в `.env.local`.
+2. Укажи токен своего Telegram-бота и создай ключи по [инструкции установки](docs/installation.md#чистая-установка).
+3. Запусти `docker compose --profile live up --build -d` и открой своего бота.
+
+[🐳 Установка с Docker](docs/installation.md#docker-compose) · [📥 Бинарники для Linux и macOS](https://github.com/kostia7alania/jardulik-companion/releases/latest)
+
+🎮 Локальное демо открывается на [127.0.0.1:8787](http://127.0.0.1:8787) после `docker compose up --build`.
+
+## ⚙️ Как устроен фоновый цикл
 
 ```mermaid
-flowchart LR
-    A["Исходный сервер"] --> B["Зашифрованный архив"]
-    B --> C["Проверить SHA-256"]
-    C --> D["Восстановить на новом сервере"]
-    D --> E["Проверить и переключить бот"]
+flowchart TD
+    A["🔎 Поиск и проверка анкет"] --> B[("💾 SQLite · версии и курсор")]
+    B --> C["📦 Пачка для публикации"]
+    B --> D["🧩 Расчёт совместимости"]
+    D -.-> C
+    C --> E["💬 Треды и каталоги в Telegram"]
+    B --> F["🔐 Архив для восстановления"]
 ```
 
-Переноси целый `.zip.enc` и передавай `BACKUP_KEY` отдельно. В архиве согласованный снимок SQLite, медиа и конфигурация восстановления. [Инструкция по переносу](docs/installation.md#перенос-между-серверами)
+В режиме фонового цикла бот сохраняет версии анкет, а постер публикует готовые пачки в Telegram. Расчёт совместимости можно включить отдельно. [Цикл сбора и публикации](docs/sync-cycles.md)
 
-## 🧭 Документация
+**В проекте** · [📣 Публикация по готовности карточки](docs/sync-cycles.md#публикация-по-готовности) · [✍️ Пакетная подготовка черновиков](docs/multiuser-opening-generator.md)
 
-[Swagger UI](https://kostia7alania.ru/jardulik-companion/swagger/) · [OpenAPI JSON](internal/companion/web/swagger/openapi.json)
+## 📦 Перенос
 
-[Релизы](https://github.com/kostia7alania/jardulik-companion/releases/latest) · [Службы и восстановление](docs/operations.md) · [Сбор и публикация](docs/sync-cycles.md) · [Конфиденциальность](https://kostia7alania.ru/jardulik-companion/privacy.html) · [Условия](https://kostia7alania.ru/jardulik-companion/terms.html)
+**Зашифрованный архив → проверка SHA-256 → восстановление → переключение бота**
 
-Исходный код распространяется под [MIT](LICENSE). Сторонние зависимости сохраняют свои лицензии.
+Храни `BACKUP_KEY` отдельно от архива. [Перенос и восстановление из Telegram](docs/installation.md#перенос-между-серверами)
+
+## 🧭 Ссылки
+
+| Раздел | Куда перейти |
+| --- | --- |
+| 👤 Работа с ботом | [Инструкция подключения](https://kostia7alania.ru/jardulik-companion/guide.html) · [Конфиденциальность](https://kostia7alania.ru/jardulik-companion/privacy.html) · [Условия](https://kostia7alania.ru/jardulik-companion/terms.html) |
+| 🛠️ Разработка и сервер | [Swagger UI](https://kostia7alania.ru/jardulik-companion/swagger/) · [OpenAPI JSON](https://kostia7alania.ru/jardulik-companion/swagger/openapi.json) · [Службы и диагностика](docs/operations.md) |
+| 💬 Обратная связь | [Сообщить об ошибке или предложить идею](https://github.com/kostia7alania/jardulik-companion/issues) |
