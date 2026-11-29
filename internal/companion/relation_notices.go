@@ -13,18 +13,28 @@ const (
 	relationNoticeFirstGap = 30 * time.Second
 )
 
-const relationNoticeSchema = `
+const relationNoticeEventsSchema = `
 CREATE TABLE IF NOT EXISTS relation_notice_events (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  upstream_id INTEGER NOT NULL CHECK(upstream_id>0), profile_id INTEGER NOT NULL CHECK(profile_id>0),
- kind TEXT NOT NULL CHECK(kind IN ('incoming','mutual')), observed_at_ms INTEGER NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('incoming','mutual','incoming_push_removed','mutual_push_removed')), observed_at_ms INTEGER NOT NULL,
+ pushed_at_ms INTEGER NOT NULL DEFAULT 0, source_bot_id INTEGER NOT NULL DEFAULT 0, source_message_id INTEGER NOT NULL DEFAULT 0,
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','preparing','sending','sent','uncertain','error')),
  chat_id INTEGER NOT NULL DEFAULT 0, thread_id INTEGER NOT NULL DEFAULT 0, message_id INTEGER NOT NULL DEFAULT 0,
  next_attempt_ms INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
- UNIQUE(owner_id,upstream_id,profile_id,kind)
+ UNIQUE(owner_id,upstream_id,profile_id,kind,source_message_id)
+);`
+
+const relationNoticeSchema = `CREATE INDEX IF NOT EXISTS relation_notice_events_due ON relation_notice_events(state,next_attempt_ms,id);
+CREATE UNIQUE INDEX IF NOT EXISTS relation_notice_push_once ON relation_notice_events(owner_id,upstream_id,source_bot_id,source_message_id,kind)
+ WHERE source_message_id>0;
+CREATE TABLE IF NOT EXISTS relation_notice_catalogue (
+ event_id INTEGER PRIMARY KEY REFERENCES relation_notice_events(id) ON DELETE CASCADE,
+ thread_id INTEGER NOT NULL DEFAULT 0, message_id INTEGER NOT NULL DEFAULT 0, next_attempt_ms INTEGER NOT NULL DEFAULT 0,
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','preparing','sending','sent','uncertain','error')),
+ error TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS relation_notice_events_due ON relation_notice_events(state,next_attempt_ms,id);
 CREATE TABLE IF NOT EXISTS relation_notice_seen (
  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  upstream_id INTEGER NOT NULL CHECK(upstream_id>0), profile_id INTEGER NOT NULL CHECK(profile_id>0),
@@ -46,8 +56,44 @@ const relationNoticeSourceReady = `s.state='connected' AND s.upstream_id>0 AND u
  AND COALESCE(json_type(s.account_json,'$.freezeState') IN ('null','false'),1)`
 
 func (s *Service) initRelationNotices(ctx context.Context) error {
-	_, err := s.Store.DB.ExecContext(ctx, relationNoticeSchema)
-	return err
+	return s.Store.initRelationNoticeSchema(ctx)
+}
+
+func (s *Store) initRelationNoticeSchema(ctx context.Context) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE meta SET value=value WHERE key='relation_notice_schema'"); err != nil {
+		return err
+	}
+	var legacy bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='relation_notice_events' AND type='table')
+ AND NOT EXISTS(SELECT 1 FROM pragma_table_info('relation_notice_events') WHERE name='pushed_at_ms')`).Scan(&legacy); err != nil {
+		return err
+	}
+	if legacy {
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE relation_notice_events RENAME TO relation_notice_legacy"); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, relationNoticeEventsSchema); err != nil {
+		return err
+	}
+	if legacy {
+		const columns = "id,owner_id,upstream_id,profile_id,kind,observed_at_ms,state,chat_id,thread_id,message_id,next_attempt_ms,error"
+		if _, err = tx.ExecContext(ctx, `INSERT INTO relation_notice_events(`+columns+`) SELECT `+columns+` FROM relation_notice_legacy`); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DROP TABLE relation_notice_legacy"); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, relationNoticeSchema); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Service) RunRelationNoticePoll(ctx context.Context) {
@@ -174,8 +220,9 @@ func (s *Service) recordRelationNoticePage(ctx context.Context, owner int64, exp
 		_, err = tx.ExecContext(ctx, `INSERT INTO relation_notice_events(owner_id,upstream_id,profile_id,kind,observed_at_ms)
  SELECT DISTINCT ?,?,p.profile_id,?,? FROM relation_profiles p WHERE p.batch_id=? AND p.owner_id=?
  AND NOT EXISTS(SELECT 1 FROM relation_notice_seen WHERE owner_id=? AND upstream_id=? AND profile_id=p.profile_id AND kind=?)
- ON CONFLICT(owner_id,upstream_id,profile_id,kind) DO NOTHING`,
-			owner, expected.UserID, kind, observedAt.UnixMilli(), page.ID, owner, owner, expected.UserID, kind)
+ AND NOT EXISTS(SELECT 1 FROM relation_notice_events WHERE owner_id=? AND upstream_id=? AND profile_id=p.profile_id AND kind=?)
+ ON CONFLICT DO NOTHING`,
+			owner, expected.UserID, kind, observedAt.UnixMilli(), page.ID, owner, owner, expected.UserID, kind, owner, expected.UserID, kind)
 		if err != nil {
 			return err
 		}

@@ -155,7 +155,7 @@ func (s *Service) runBot(ctx context.Context, role RuntimeRole) error {
 	slog.Info("bot started", "username", me.Username, "version", Version, "reactions_enabled", s.Config.AllowReactions)
 	for ctx.Err() == nil {
 		var updates []Update
-		err := s.TG.Call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 30, "allowed_updates": []string{"message", "callback_query", "my_chat_member", "business_connection", "business_message", "edited_business_message"}}, &updates)
+		err := s.TG.Call(ctx, "getUpdates", map[string]any{"offset": offset, "timeout": 30, "allowed_updates": []string{"message", "callback_query", "my_chat_member", "business_connection", "business_message", "edited_business_message", "deleted_business_messages"}}, &updates)
 		if err != nil {
 			if ctx.Err() != nil {
 				break

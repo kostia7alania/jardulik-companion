@@ -131,6 +131,11 @@ type BusinessConnection struct {
 	IsEnabled  bool   `json:"is_enabled"`
 }
 
+type BusinessMessagesDeleted struct {
+	BusinessConnectionID string  `json:"business_connection_id"`
+	Chat                 TGChat  `json:"chat"`
+	MessageIDs           []int64 `json:"message_ids"`
+}
 type Message struct {
 	Date                 int64           `json:"date"`
 	EditDate             int64           `json:"edit_date,omitempty"`
@@ -142,6 +147,7 @@ type Message struct {
 	From                 TGUser          `json:"from"`
 	Chat                 TGChat          `json:"chat"`
 	Text                 string          `json:"text"`
+	Caption              string          `json:"caption"`
 	ForwardOrigin        *struct {
 		Type   string `json:"type"`
 		Sender TGUser `json:"sender_user"`
@@ -154,13 +160,14 @@ type Callback struct {
 	Message Message `json:"message"`
 }
 type Update struct {
-	ID                    int64               `json:"update_id"`
-	Message               *Message            `json:"message"`
-	Callback              *Callback           `json:"callback_query"`
-	BusinessConnection    *BusinessConnection `json:"business_connection,omitempty"`
-	BusinessMessage       *Message            `json:"business_message,omitempty"`
-	EditedBusinessMessage *Message            `json:"edited_business_message,omitempty"`
-	RawJSON               json.RawMessage     `json:"-"`
+	ID                      int64                    `json:"update_id"`
+	Message                 *Message                 `json:"message"`
+	Callback                *Callback                `json:"callback_query"`
+	BusinessConnection      *BusinessConnection      `json:"business_connection,omitempty"`
+	BusinessMessage         *Message                 `json:"business_message,omitempty"`
+	EditedBusinessMessage   *Message                 `json:"edited_business_message,omitempty"`
+	DeletedBusinessMessages *BusinessMessagesDeleted `json:"deleted_business_messages,omitempty"`
+	RawJSON                 json.RawMessage          `json:"-"`
 }
 
 func (u *Update) UnmarshalJSON(raw []byte) error {
@@ -170,7 +177,7 @@ func (u *Update) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*u = Update(fields)
-	if u.BusinessConnection != nil || u.BusinessMessage != nil || u.EditedBusinessMessage != nil {
+	if u.BusinessConnection != nil || u.BusinessMessage != nil || u.EditedBusinessMessage != nil || u.DeletedBusinessMessages != nil {
 		// Keep the incoming receipt intact, including fields this version does not know.
 		u.RawJSON = append(json.RawMessage(nil), raw...)
 	}

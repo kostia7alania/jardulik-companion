@@ -51,7 +51,7 @@ func businessConnectionID(id string) bool {
 // IngestBusinessContactUpdate commits a receipt before the polling offset can advance.
 // Only Telegram's original business update is accepted; ordinary forwards are not evidence.
 func (s *Store) IngestBusinessContactUpdate(ctx context.Context, update Update) (bool, error) {
-	if update.BusinessConnection == nil && update.BusinessMessage == nil && update.EditedBusinessMessage == nil {
+	if update.BusinessConnection == nil && update.BusinessMessage == nil && update.EditedBusinessMessage == nil && update.DeletedBusinessMessages == nil {
 		return false, nil
 	}
 	if len(update.RawJSON) == 0 || len(update.RawJSON) > 16<<20 {
@@ -62,7 +62,7 @@ func (s *Store) IngestBusinessContactUpdate(ctx context.Context, update Update) 
 		return true, errors.New("invalid original business contact update")
 	}
 	count := 0
-	for _, present := range []bool{source.BusinessConnection != nil, source.BusinessMessage != nil, source.EditedBusinessMessage != nil} {
+	for _, present := range []bool{source.BusinessConnection != nil, source.BusinessMessage != nil, source.EditedBusinessMessage != nil, source.DeletedBusinessMessages != nil} {
 		if present {
 			count++
 		}
@@ -72,6 +72,9 @@ func (s *Store) IngestBusinessContactUpdate(ctx context.Context, update Update) 
 	}
 	if source.BusinessConnection != nil {
 		return true, s.saveBusinessContactConnection(ctx, source)
+	}
+	if source.DeletedBusinessMessages != nil {
+		return true, s.saveRelationPushDeletion(ctx, source)
 	}
 	message := source.BusinessMessage
 	if message == nil {
@@ -188,6 +191,18 @@ func (s *Store) saveBusinessContactMessage(ctx context.Context, update Update, m
 	if err := s.initBusinessContacts(ctx); err != nil {
 		return err
 	}
+	pushProfile, pushKind := profile, ""
+	if s.cfg.RelationNoticesEnabled && profile > 0 && update.BusinessMessage != nil {
+		pushKind = relationPushKind(message)
+		if pushKind != "" {
+			if err := s.initRelationNoticeSchema(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	if contactURL == "" {
+		profile = 0
+	}
 	var owner int64
 	err := s.DB.QueryRowContext(ctx, "SELECT owner_id FROM business_contact_connections WHERE id=?", message.BusinessConnectionID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -268,6 +283,11 @@ func (s *Store) saveBusinessContactMessage(ctx context.Context, update Update, m
 	if err != nil {
 		return err
 	}
+	if pushKind != "" && owner == s.cfg.OwnerID && pushProfile != upstream {
+		if err = saveRelationPush(ctx, tx, owner, upstream, pushProfile, pushKind, message, now); err != nil {
+			return err
+		}
+	}
 	if profile == 0 || legacyContact {
 		return tx.Commit()
 	}
@@ -312,12 +332,14 @@ func businessContactURLs(raw json.RawMessage) (int64, string, string) {
 			}
 		}
 	}
-	if len(contacts) != 1 || len(profiles) != 1 {
+	if len(profiles) != 1 {
 		return 0, "", ""
 	}
 	var contact string
-	for value := range contacts {
-		contact = value
+	if len(contacts) == 1 {
+		for value := range contacts {
+			contact = value
+		}
 	}
 	for rawURL, profile := range profiles {
 		return profile, contact, rawURL
