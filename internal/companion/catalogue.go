@@ -57,16 +57,26 @@ func cataloguePhysicalPage(kind string, page int) int {
 	return 2*page - 1
 }
 
-func (s *Service) catalogueTitleConfirmed(ctx context.Context, owner, upstream int64, generation string) (bool, error) {
-	topic, err := scanProfileIndexTopic(s.Store.DB.QueryRowContext(ctx, "SELECT "+profileIndexTopicColumns+" FROM profile_index_topics WHERE owner_id=? AND upstream_id=? AND generation=? AND chat_id=? AND kind='compatibility' AND state='sent' AND thread_id>0", owner, upstream, generation, s.Config.BackupChatID))
+func confirmedCatalogueTopic(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, owner, upstream, chat int64, generation string) (profileIndexTopic, error) {
+	topic, err := scanProfileIndexTopic(q.QueryRowContext(ctx, "SELECT "+profileIndexTopicColumns+" FROM profile_index_topics WHERE owner_id=? AND upstream_id=? AND generation=? AND chat_id=? AND kind='compatibility' AND state='sent' AND thread_id>0", owner, upstream, generation, chat))
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return profileIndexTopic{}, nil
 	}
 	if err != nil {
-		return false, err
+		return profileIndexTopic{}, err
 	}
-	state, err := readCatalogueTitle(ctx, s.Store.DB, topic)
-	return state.State == "sent", err
+	state, err := readCatalogueTitle(ctx, q, topic)
+	if err != nil || state.State != "sent" {
+		return profileIndexTopic{}, err
+	}
+	return topic, nil
+}
+
+func (s *Service) catalogueTitleConfirmed(ctx context.Context, owner, upstream int64, generation string) (bool, error) {
+	topic, err := confirmedCatalogueTopic(ctx, s.Store.DB, owner, upstream, s.Config.BackupChatID, generation)
+	return topic.Thread > 0, err
 }
 
 // Retired slots keep their message IDs, dates, links and readable rows.

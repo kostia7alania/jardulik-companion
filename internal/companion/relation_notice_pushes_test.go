@@ -26,11 +26,14 @@ func TestRelationNoticePushAndDeletionReachProfileAndCatalogue(t *testing.T) {
  VALUES(1230,123,5696,77,'index-generation','привет',X'00','first',1,0,?);`, liked.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"compatibility", "age"} {
-		if _, err := s.Store.DB.Exec(`INSERT INTO profile_index_topics(owner_id,upstream_id,generation,kind,chat_id,thread_id,state)
- VALUES (123,5696,'index-generation',?,-100123,700,'sent')`, kind); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := s.Store.DB.Exec(`INSERT INTO profile_index_topics(owner_id,upstream_id,generation,kind,chat_id,thread_id,state)
+ VALUES (123,5696,'index-generation','compatibility',-100123,700,'sent'),
+        (123,5696,'index-generation','age',-100123,701,'sent')`); err != nil {
+		t.Fatal(err)
+	}
+	topic := profileIndexTopic{Owner: 123, Upstream: 5696, Chat: -100123, Thread: 700}
+	if err := writeCatalogueTitle(ctx, s.Store.DB, topic, catalogueTitleState{State: "sent"}); err != nil {
+		t.Fatal(err)
 	}
 	connection := mutateBusinessUpdate(t, businessTestConnection(t, 123, 100, true), func(body map[string]any) {
 		body["business_connection"].(map[string]any)["date"] = liked.Add(-time.Hour).Unix()
