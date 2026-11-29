@@ -253,6 +253,16 @@ func TestProfileIndexRichBudgetKeeps834CompactRowsInOneFoldedView(t *testing.T) 
 	if err != nil || len(pages) < 2 || len(profileIndexRenderedRows(t, pages, chat)) != len(entries) {
 		t.Fatal("actual rich text budget did not paginate all rows", err)
 	}
+	folded := pages[1].Rich["blocks"].([]any)[1].(map[string]any)
+	if folded["type"] != "details" || folded["is_open"] != nil ||
+		folded["blocks"].([]any)[0].(map[string]any)["type"] != "paragraph" {
+		t.Fatal("age continuation must be closed by default")
+	}
+	frozen := pages[1]
+	frozen.Rich = profileIndexRichContentVersion(frozen, true)
+	if err = validProfileIndexPayload(frozen); err != nil {
+		t.Fatal("existing frozen age page became invalid", err)
+	}
 }
 
 func TestProfileIndexZodiacCalendarBoundariesDoNotUseGreetingGuard(t *testing.T) {

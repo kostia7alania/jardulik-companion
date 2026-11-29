@@ -217,6 +217,10 @@ func profileIndexCardURL(chat, thread, message int64) string {
 }
 
 func profileIndexRichContent(payload profileIndexPayload) map[string]any {
+	return profileIndexRichContentVersion(payload, false)
+}
+
+func profileIndexRichContentVersion(payload profileIndexPayload, legacy bool) map[string]any {
 	parts := strings.SplitN(payload.Text, "\n", 2)
 	if len(parts) != 2 {
 		return nil
@@ -249,9 +253,20 @@ func profileIndexRichContent(payload profileIndexPayload) map[string]any {
 		}
 		return result
 	}
+	body := text(parts[1], headingUnits+1)
+	quote := map[string]any{"type": "expandable_blockquote", "text": body}
+	if suffix, ok := strings.CutPrefix(parts[0], profileIndexTitle(profileIndexAge)+" · "); ok && !legacy {
+		page, _, numbered := strings.Cut(suffix, "/")
+		if n, err := strconv.Atoi(page); numbered && err == nil && n > 1 {
+			quote = map[string]any{
+				"type": "details", "summary": "Показать список",
+				"blocks": []any{map[string]any{"type": "paragraph", "text": body}},
+			}
+		}
+	}
 	return map[string]any{"skip_entity_detection": true, "blocks": []any{
 		map[string]any{"type": "paragraph", "text": text(parts[0], 0)},
-		map[string]any{"type": "expandable_blockquote", "text": text(parts[1], headingUnits+1)},
+		quote,
 	}}
 }
 
@@ -264,8 +279,15 @@ func validProfileIndexPayload(payload profileIndexPayload) error {
 			return err
 		}
 		got, err := json.Marshal(payload.Rich)
-		if err != nil || !bytes.Equal(want, got) {
+		if err != nil {
 			return errors.New("invalid rich profile index structure")
+		}
+		if !bytes.Equal(want, got) {
+			// A frozen publication can still contain a quote from the previous renderer.
+			legacy, err := json.Marshal(profileIndexRichContentVersion(payload, true))
+			if err != nil || !bytes.Equal(legacy, got) {
+				return errors.New("invalid rich profile index structure")
+			}
 		}
 	}
 	if strings.TrimSpace(payload.Text) == "" || profileIndexBudgetUnits(payload.Text, payload.Rich != nil) > limit {
