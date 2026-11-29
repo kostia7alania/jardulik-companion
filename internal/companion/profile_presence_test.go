@@ -333,20 +333,23 @@ func TestProfilePresenceExplicitRateLimitAndPreSendCancellationRemainPending(t *
 	}
 }
 
-func TestProfilePresenceCanceledRateLimitWaitRemainsPending(t *testing.T) {
+func TestProfilePresenceCanceledAfterRateLimitRemainsPending(t *testing.T) {
 	f := newPresenceFixture(t)
 	presenceObserve(t, f, false)
 	presenceTopic(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	calls := 0
 	f.watch.Archiver.TG.HTTP.Transport = archiveRoundTripper(func(r *http.Request) (*http.Response, error) {
 		calls++
-		return albumTestResponse(r, 429, `{"ok":false,"error_code":429,"description":"test","parameters":{"retry_after":3600}}`), nil
+		const body = "{\"ok\":false,\"error_code\":429,\"description\":\"test\",\"parameters\":{\"retry_after\":3600}}"
+		response := albumTestResponse(r, 429, body)
+		response.Body = archiveChangeCancelBody{Reader: strings.NewReader(body), cancel: cancel}
+		return response, nil
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
 	worked, err := f.watch.deliverProfilePresence(ctx)
-	if !worked || !errors.Is(err, context.DeadlineExceeded) || calls != 1 || presenceEventState(t, f) != "pending" {
-		t.Fatalf("confirmed rejection was made uncertain after waiting: %v %v requests=%d state=%s", worked, err, calls, presenceEventState(t, f))
+	if !worked || !errors.Is(err, context.Canceled) || calls != 1 || presenceEventState(t, f) != "pending" {
+		t.Fatalf("confirmed rejection was made uncertain after cancellation: %v %v requests=%d state=%s", worked, err, calls, presenceEventState(t, f))
 	}
 }
 
